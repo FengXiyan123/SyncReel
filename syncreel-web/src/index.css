@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  background: #081426;
+  color: #fcfcff;
+  --accent: #ff995e;
+  --edge: clamp(24px, 6vw, 112px);
+}
+button, .note, .brand, .url-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+button {
+  cursor: pointer;
+  justify-content: center;
+  transition: color .16s, background-color .16s, border-color .16s;
+}
+button:disabled { cursor: default; opacity: .45 }
+button:focus-visible, input:focus-visible { outline: 2px solid #ffbd92; outline-offset: 4px }
+button svg { font-size: 21px }
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(18px, 4vh, 44px) var(--edge);
+}
+.brand { font: 750 25px/1 system-ui, sans-serif; letter-spacing: -.9px }
+.brand span { display: flex; color: var(--accent); font-size: 32px }
+.brand svg + svg { margin-left: -16px; color: #ffd1a3 }
+.home {
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
+  background: linear-gradient(90deg, #06101fc9, #07112163 36%, transparent 60%),
+    url('./assets/dusk.jpg') 59% center / cover no-repeat;
+}
+.home main {
+  width: min(462px, 41vw);
+  margin: auto 0 auto max(9vw, (100vw - 1480px) / 2);
+  padding-block: 52px max(86px, 12vh);
+}
+.home h1 {
+  font-size: clamp(48px, 5.1vw, 82px);
+  font-weight: 750;
+  letter-spacing: -.035em;
+  line-height: 1.24;
+}
+.home h1 span { color: var(--accent) }
+.subtitle { color: #d0d7e2; margin: 18px 0 46px; line-height: 1.8; text-wrap: pretty }
+.url-field {
+  width: 100%;
+  height: 58px;
+  padding: 0 18px;
+  border-radius: 12px;
+  background: #101e33e8;
+  color: #a7b7cb;
+  border: 1px solid #516079;
+  gap: 12px;
+}
+.url-field input { outline: none; width: 0; flex: 1; color: white; font-size: 16px }
+.url-field input::placeholder { color: #a7b4c8; font-size: 15px }
+.url-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px #ff995e21 }
+.primary, .secondary {
+  min-height: 54px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-weight: 650;
+}
+.primary { background: var(--accent); color: #291509 }
+.primary:hover { background: #ffb07e }
+.secondary { background: #1a293fdd; border: 1px solid #435269 }
+.secondary:hover { background: #293a55 }
+.compact { font-size: 14px; min-height: 44px }
+.quiet, .example { min-height: 40px; font-size: 14px; color: #f1f3f9 }
+.example { min-height: 32px; color: #ffb489; gap: 6px }
+.quiet:hover, .example:hover, .icon:hover { color: #ffbe96 }
+.note { margin-top: 23px; font-size: 13px; color: #a3b1c6; gap: 7px }
+dialog {
+  margin: auto;
+  color: inherit;
+  background: #101e33;
+  border: 1px solid #354158;
+  padding: 24px;
+  width: min(490px, 92vw);
+  border-radius: 20px;
+}
+dialog::backdrop { background: #030915bc }
+.center { display: grid; justify-items: center; gap: 20px; padding: 24vh 24px 0; text-align: center }
+.theater { width: min(1120px, 91vw); margin: 2vh auto 0; padding-bottom: 24px }
+.theater:has(.cinema) { width: min(1360px, 92vw) }
+.cinema { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 22px; align-items: start }
+.room-panel {
+  margin-top: 18px;
+  padding: 14px 18px 10px;
+  background: #101e33;
+  border: 1px solid #283b55;
+  border-radius: 16px;
+}
+.room-panel ul { margin: 10px 0 }
+.room-panel li + li, .room-policy { border-top: 1px solid #ffffff12 }
+.room-policy { padding: 14px 0 8px; font-size: 14px; color: #d0d9e9 }
+.room-policy label { display: flex; align-items: center; justify-content: space-between; min-height: 38px; cursor: pointer }
+.room-policy input { width: 18px; height: 18px; accent-color: var(--accent) }
+.room-panel .icon { width: 36px; color: #bfcee3 }
+.room-panel .icon:hover { color: var(--accent) }
+.room-panel .icon svg { font-size: 18px }
+.avatar {
+  display: grid; place-items: center; width: 34px; height: 34px; flex: none;
+  background: #293e59; border-radius: 50%; font-size: 15px;
+}
+.room-panel li:has(.text-orange-300) .avatar { color: #ffd2b2; background: #513629 }
+.speed { background: #172338; font-size: 14px; border-radius: 8px; padding: 6px; cursor: pointer }
+.speed:disabled, input[type=range]:disabled { opacity: .6; cursor: default }
+@media (max-width: 960px) {
+  .cinema { grid-template-columns: minmax(0, 1fr); gap: 0 }
+}
+.player { margin: 18px 0; background: #030810; border: 1px solid #283347; border-radius: 16px; overflow: hidden }
+.screen { position: relative; background: black; aspect-ratio: 16/9; max-height: 62dvh; width: 100% }
+.screen video { width: 100%; height: 100% }
+.player:fullscreen { display: flex; flex-direction: column; border: none; border-radius: 0 }
+.player:fullscreen .screen { max-height: none; flex: 1; min-height: 0 }
+.overlay { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center }
+p.overlay { padding: 10px; width: 100%; background: #000a }
+.icon { width: 44px; height: 44px }
+.icon svg { font-size: 24px }
+input[type=range] { accent-color: var(--accent); height: 44px; cursor: pointer; touch-action: pan-y }
+
+@media (max-aspect-ratio: 6/5) and (min-width: 821px) {
+  .home { background-position: 71% center; background-image: linear-gradient(90deg, #06101fe8, #06101fa6 44%, transparent 75%), url('./assets/dusk.jpg') }
+}
+@media (max-width: 820px) {
+  .home {
+    background: linear-gradient(transparent 29svh, #081426 49svh),
+      url('./assets/dusk.jpg') 87% top / max(100%, 85.33svh) auto no-repeat;
+  }
+  .home main { width: min(460px, 100% - 44px); margin: max(210px, 40svh) auto 0; padding: 0 0 26px }
+  .home header { position: absolute; inset: 0 0 auto; text-shadow: 0 1px 5px black }
+  .brand { font-size: 21px }
+  .home h1 { font-size: 41px }
+  .subtitle { margin: 10px 0 20px; font-size: 14px }
+  .note { margin-top: 18px }
+  .theater h1 { width: 100% }
+  .theater { margin-top: 12px }
+}
+@media (max-height: 540px) and (orientation: landscape) {
+  .home { background-size: cover; background-position: center }
+  .home main { margin: auto auto auto 6vw; padding-top: 78px; width: min(420px, 80vw) }
+  .subtitle { margin-bottom: 12px }
+}

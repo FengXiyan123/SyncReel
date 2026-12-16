@@ -1,0 +1,41 @@
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: server
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      BASE_PATH: ${BASE_PATH:-/rooms/}
+      WEB_ORIGINS: ${WEB_ORIGINS:?Set WEB_ORIGINS}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787'+process.env.BASE_PATH+'healthz').then(r=>process.exit(r.ok?0:1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_interval: 2s
+      start_period: 10s
+  proxy:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: proxy
+      args:
+        VITE_DEFAULT_SERVER: ${VITE_DEFAULT_SERVER:-/rooms/}
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "${HTTP_BIND:-80}:80"
+      - "${HTTPS_BIND:-443}:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN}
+      BASE_PATH: ${BASE_PATH:-/rooms/}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  caddy_data:
+  caddy_config:

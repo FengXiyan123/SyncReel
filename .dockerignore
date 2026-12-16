@@ -1,0 +1,10 @@
+**
+!package*.json
+!syncreel-*/
+!syncreel-*/package.json
+!syncreel-*/src/
+!syncreel-*/src/**
+!syncreel-web/index.html
+!syncreel-web/vite.config.ts
+!deploy/
+!deploy/Caddyfile

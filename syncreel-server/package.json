@@ -1,0 +1,12 @@
+{
+  "name": "@syncreel/server",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node src/main.ts" },
+  "dependencies": {
+    "@syncreel/shared": "0.3.0",
+    "ws": "8.21.3"
+  },
+  "devDependencies": { "@types/ws": "8.18.1" }
+}

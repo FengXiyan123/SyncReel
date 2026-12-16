@@ -1,0 +1,37 @@
+name: syncreel-ip
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: server
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      BASE_PATH: /rooms/
+      WEB_ORIGINS: ${WEB_ORIGINS:?Set WEB_ORIGINS to the HTTPS origin of the Pages site}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/rooms/healthz').then(r=>process.exit(r.ok?0:1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 2s
+  proxy:
+    image: public.ecr.aws/docker/library/caddy:2.11-alpine
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      PUBLIC_IP: ${PUBLIC_IP:?Set PUBLIC_IP to the public IPv4 address}
+    ports:
+      - "${HTTP_BIND:-80}:80"
+      - "${HTTPS_BIND:-443}:443"
+    volumes:
+      - ./Caddyfile.ip:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  caddy_data:
+  caddy_config:

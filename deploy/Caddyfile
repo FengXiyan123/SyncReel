@@ -1,0 +1,15 @@
+{$DOMAIN} {
+	header {
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+		Content-Security-Policy "default-src 'self'; connect-src 'self' https: wss:; media-src https:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+	}
+	handle {$BASE_PATH}* {
+		reverse_proxy server:8787
+	}
+	handle {
+		root * /srv
+		encode zstd gzip
+		file_server
+	}
+}

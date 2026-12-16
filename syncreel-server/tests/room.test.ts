@@ -1,0 +1,163 @@
+import { expect, it, vi } from 'vitest'
+import type { ClientMessage, Hello, Management, ServerMessage } from '@syncreel/shared/protocol'
+import { Room, type Peer } from '../src/room.ts'
+
+const url = 'https://video.test/test.mp4'
+const hello = { version: 2, client: 'web', capabilities: ['play', 'seek', 'rate'] } satisfies Omit<Hello, 'type'>
+
+function peer() {
+  const frames: ServerMessage[] = []
+  const socket: Peer = {
+    send: message => frames.push(message),
+    reject: (code, fatal = false) => frames.push({ type: 'REJECT', code, fatal }),
+  }
+  function last<T extends ServerMessage['type']>(type: T) {
+    const frame = frames.findLast(m => m.type === type)
+    if (!frame) throw new Error(`Missing ${type}`)
+    return frame as Extract<ServerMessage, { type: T }>
+  }
+  return { socket, frames, last }
+}
+
+function setup() {
+  const dispose = vi.fn()
+  const room = new Room(url, 0, dispose)
+  const a = peer()
+  room.enter(a.socket, { ...hello, type: 'CREATE', url, name: '甲' }, 0)
+  const { roomId, inviteKey, state } = a.last('WELCOME')
+  const { sessionId, mediaId, round } = state
+  const send = (p: ReturnType<typeof peer>, message: Exclude<ClientMessage, Hello | {type:'LEAVE'}>, now: number) =>
+    room.handle(p.socket, message, now)
+  const manage = (p: ReturnType<typeof peer>, action: Management, now = 10) =>
+    send(p, { type: 'MANAGE', sessionId, opId: crypto.randomUUID(), action }, now)
+  const report = { sessionId, mediaId, round }
+  const ready = { ...report, type: 'READY', duration: 480 } as const
+  const join = { ...hello, type: 'JOIN', roomId, key: inviteKey! } as const
+  const b = peer()
+  send(a, ready, 1)
+  room.enter(b.socket, { ...join, name: '乙' }, 2)
+  send(b, ready, 3)
+  return { room, dispose, a, b, send, manage, join, report, ready }
+}
+
+it('guards playback and administration independently and revokes old access on removal', () => {
+  const { room, a, b, send, manage, join, report } = setup()
+  const guest = b.last('WELCOME')
+  const policy = { type: 'POLICY', hostOnly: true, strict: false } as const
+  manage(b, policy)
+  expect(b.last('REJECT').code).toBe('FORBIDDEN')
+  manage(a, policy)
+  manage(b, { type: 'RENAME', name: '小林' })
+  expect(a.last('MEMBERS').roster.members[1].name).toBe('小林')
+  send(b, { type: 'INTENT', opId: crypto.randomUUID(), sessionId: report.sessionId,
+    mediaId: report.mediaId, action: { type: 'PAUSE' } }, 11)
+  expect(b.frames.filter(m => m.type === 'REJECT')).toHaveLength(2)
+  manage(a, { type: 'KICK', memberId: guest.memberId }, 12)
+  expect(b.last('REJECT').code).toBe('REMOVED')
+  const removed = peer()
+  room.enter(removed.socket, join, 13)
+  expect(removed.last('REJECT').code).toBe('DENIED')
+  room.enter(removed.socket, { ...hello, type: 'RESUME', roomId: join.roomId, resumeKey: guest.resumeKey }, 14)
+  expect(removed.frames.filter(m => m.type === 'REJECT')).toHaveLength(2)
+})
+
+it('independent policy updates do not overwrite a choice still in flight', () => {
+  const { a, b, manage } = setup()
+  manage(a, { type: 'POLICY', hostOnly: true })
+  manage(a, { type: 'POLICY', strict: true })
+  expect(b.last('MEMBERS').roster).toMatchObject({ hostOnly: true, strict: true })
+})
+
+it('holds a disconnected guest seat for the full grace period without blocking a free room', () => {
+  const { room, a, b, join, ready, send } = setup()
+  const guest = b.last('WELCOME')
+  room.leave(b.socket, false, 100)
+  room.tick(60099)
+  expect(a.last('MEMBERS').roster.members[1].status).toBe('offline')
+  room.tick(60100)
+  expect(a.last('MEMBERS').roster.members).toHaveLength(1)
+  const late = peer()
+  room.enter(late.socket, { ...hello, type: 'RESUME', roomId: join.roomId, resumeKey: guest.resumeKey }, 60101)
+  expect(late.last('REJECT').code).toBe('DENIED')
+  const fresh = peer()
+  room.enter(fresh.socket, join, 60102)
+  send(fresh, ready, 60103)
+  expect(fresh.last('WELCOME').state.phase).toBe('playing')
+})
+
+it('reserves the host for 60 seconds then elects only the earliest online member', () => {
+  const { room, a, b, join, manage, dispose } = setup()
+  const c = peer()
+  room.enter(c.socket, join, 5)
+  room.leave(a.socket, false, 10)
+  room.tick(60009)
+  expect(b.last('MEMBERS').roster.members[0]).toMatchObject({ host: true, status: 'offline' })
+  room.tick(60010)
+  const roster = c.last('MEMBERS').roster
+  expect(roster.members.filter(m => m.host).map(m => m.name)).toEqual(['乙'])
+  expect(c.last('MEMBERS').inviteKey).toBeUndefined()
+  manage(b, { type: 'TRANSFER', memberId: c.last('WELCOME').memberId }, 61000)
+  expect(b.last('MEMBERS').inviteKey).toBeUndefined()
+  manage(c, { type: 'REVOKE' }, 62000)
+  expect(c.last('MEMBERS').inviteKey).not.toBe(join.key)
+  manage(c, { type: 'CLOSE' }, 63000)
+  expect(b.last('REJECT').code).toBe('CLOSED')
+  expect(dispose).toHaveBeenCalledOnce()
+})
+
+it('hands off on explicit exit and reaps empty rooms after 30 minutes', () => {
+  const { room, a, b, dispose, join } = setup()
+  const c = peer()
+  room.enter(c.socket, join, 5)
+  room.leave(a.socket, true, 10, c.last('WELCOME').memberId)
+  expect(c.last('MEMBERS').inviteKey).toBeTruthy()
+  room.leave(c.socket, true, 15)
+  room.leave(b.socket, true, 20)
+  room.tick(1800019)
+  expect(dispose).not.toHaveBeenCalled()
+  room.tick(1800020)
+  expect(dispose).toHaveBeenCalledOnce()
+})
+
+it('ignores brief stalls, freezes strict playback and never undoes an explicit pause', () => {
+  const { room, a, b, send, manage, report, ready } = setup()
+  const buffering = { type: 'BUFFERING', ...report } as const
+  send(b, buffering, 10)
+  room.tick(3000)
+  expect(a.last('SNAPSHOT').state.phase).toBe('playing')
+  send(b, ready, 3100)
+  manage(a, { type: 'POLICY', hostOnly: false, strict: true }, 3200)
+  send(b, buffering, 3300)
+  room.tick(4000)
+  expect(a.last('SNAPSHOT').state.phase).toBe('playing')
+  room.tick(5500)
+  const wait = a.last('SNAPSHOT').state
+  expect(wait.phase).toBe('waiting')
+  send(a, { type: 'INTENT', opId: crypto.randomUUID(), mediaId: wait.mediaId,
+    sessionId: wait.sessionId, action: { type: 'PAUSE' } }, 7000)
+  send(b, ready, 8000)
+  expect(a.last('SNAPSHOT').state).toMatchObject({ phase: 'paused', positionSec: wait.positionSec })
+})
+
+it('offers the host a bounded wait or a one-stall skip, ignoring stale reports', () => {
+  const { room, a, b, send, manage, report, ready } = setup()
+  manage(a, { type: 'POLICY', hostOnly: false, strict: true })
+  send(b, { type: 'BUFFERING', ...report }, 100)
+  room.tick(2200)
+  room.tick(32200)
+  expect(a.last('MEMBERS').roster.waitExpired).toBe(true)
+  manage(a, { type: 'WAIT_MORE' }, 32300)
+  expect(a.last('MEMBERS').roster.waitExpired).toBe(false)
+  room.tick(63000)
+  manage(a, { type: 'SKIP_WAIT' }, 63100)
+  room.tick(66000)
+  expect(a.last('SNAPSHOT').state.phase).toBe('playing')
+  send(b, ready, 66100)
+  send(b, { type: 'BUFFERING', ...report, round: 99 }, 66200)
+  expect(b.last('REJECT').code).toBe('STALE')
+  send(b, { type: 'BUFFERING', ...report }, 66300)
+  room.tick(69000)
+  expect(a.last('SNAPSHOT').state.phase).toBe('waiting')
+  room.leave(b.socket, false, 69100)
+  expect(a.last('SNAPSHOT').state.phase).toBe('playing')
+})

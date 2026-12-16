@@ -1,0 +1,19 @@
+{
+	# Browsers normally omit SNI for literal IP addresses.
+	default_sni {$PUBLIC_IP}
+}
+
+https://{$PUBLIC_IP} {
+	tls {
+		issuer acme https://acme-v02.api.letsencrypt.org/directory {
+			profile shortlived
+			disable_tlsalpn_challenge
+		}
+	}
+	handle /rooms/* {
+		reverse_proxy server:8787
+	}
+	handle {
+		respond 404
+	}
+}

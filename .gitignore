@@ -1,0 +1,64 @@
+# npm workspaces: keep the root package-lock.json
+node_modules/
+.npm/
+.npmrc
+/syncreel-*/package-lock.json
+
+# Builds and caches
+dist/
+dist-ssr/
+build/
+.vite/
+.vite-temp/
+.cache/
+.eslintcache
+*.tsbuildinfo
+
+# Tests and local media
+coverage/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+acceptance.local/
+*.mp4
+*.mkv
+*.mov
+*.webm
+
+# Versioned deployment archives stay local
+/releases/
+/syncreel-*.zip
+/syncreel-*.tar.gz
+
+# Local configuration, credentials and runtime data
+*.local
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+/deploy/caddy_data/
+/deploy/caddy_config/
+/deploy/mysql_data/
+/deploy/backups/
+
+# Logs, editors and operating systems
+logs/
+*.log
+*.pid
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+*~
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+doc/
