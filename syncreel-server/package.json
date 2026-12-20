@@ -1,12 +1,17 @@
 {
   "name": "@syncreel/server",
-  "version": "0.3.0",
+  "version": "0.6.1",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node src/main.ts" },
+  "scripts": {
+    "start": "node src/main.ts"
+  },
   "dependencies": {
-    "@syncreel/shared": "0.3.0",
+    "@syncreel/shared": "0.6.1",
+    "mysql2": "3.27.0",
     "ws": "8.21.3"
   },
-  "devDependencies": { "@types/ws": "8.18.1" }
+  "devDependencies": {
+    "@types/ws": "8.18.1"
+  }
 }

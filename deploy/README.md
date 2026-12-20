@@ -1,16 +1,90 @@
-# 单台 Linux 主机部署 D3
+# SyncReel 部署指南
 
-没有自有域名、网页托管在 Cloudflare Pages 时，请用[公网 IP 仅部署后端](IP.md)。下文适用于已有域名的部署。
+适用版本：**v0.6.1**。房间服务采用协议 v2，每房最多 5 人。两种部署均需 MySQL，升级已有实例请直接看[升级与回退](#升级与回退)。
 
-在有 Docker Engine 和 Compose v2（支持 `start_interval`）的 Linux 主机上准备完整项目目录。将域名 A/AAAA 指向实际可达的服务器，开放 TCP 80 和 443。若没有 IPv6 连通性，不要发布无效的 AAAA 记录。无需开放 8787 或数据库端口。
+| 方式 | 网页在哪里 | 服务端入口 | 使用的文件 |
+| --- | --- | --- | --- |
+| [静态网页与公网 IP 后端](#静态网页与公网-ip-后端) | 独立 HTTPS 静态站 | 公网 IPv4，Caddy 管理 IP 证书 | [compose.ip.yaml](compose.ip.yaml)、[.env.ip.example](.env.ip.example) |
+| [域名同机部署](#域名同机部署) | Caddy 托管网页 | 与网页共用域名 | [compose.yaml](compose.yaml)、[.env.example](.env.example) |
 
-在项目根目录复制配置：
+**两种方式选一种。** 可以使用完整源码，也可以在开发机[生成部署包](#生成部署包)后上传。仅上传 `syncreel-server/` 无法构建，Docker 还需要根目录锁文件和共享工作区。
+
+## 部署前准备
+
+- Linux 服务器已安装 Docker Engine、Buildx 和支持 `start_interval` 的 Compose 插件。用 `docker version`、`docker buildx version`、`docker compose version` 确认。构建时需能访问镜像仓库和 npm，签发证书时需能访问证书服务。
+- 安全组和防火墙允许公网访问 TCP 80、443。用 `ss -lntp` 确认端口空闲。若已有 Nginx 等服务占用，先协调端口；两份默认配置不能同时绑定同一组端口。无需对外开放 8787。
+- 示例中的 `192.0.2.10`、`app.example.com`、`watch.example.com` 均为文档占位值。仅在服务器上的 `deploy/.env` 填写实际配置。不要把 `.env`、密钥、证书卷、真实邀请链接或原始日志放进仓库和发布包。
+
+**区分网页来源与服务器地址：**
+
+| 字段 | 示例 | 规则 |
+| --- | --- | --- |
+| `WEB_ORIGINS` | `https://app.example.com` | 浏览器实际打开的网页来源。包含协议、主机和非默认端口；不含路径、查询参数或末尾 `/`。多个来源用英文逗号分隔。 |
+| 网页「服务器地址」 | `https://192.0.2.10/rooms/` | 房间服务的 HTTPS 基址，保留端口和服务路径。网页会自动发现 WebSocket 地址。 |
+
+例如网页位于 `https://app.example.com/cinema/` 时，`WEB_ORIGINS` 仍填 `https://app.example.com`。不要把临时预览地址当作生产来源。
+
+## 数据库配置
+
+下文每次编辑 `deploy/.env` 时，除网页参数外还要填写数据库配置。设文件权限 `chmod 600 .env`，选择一种方式：
+
+- **同机 MySQL 8.4**：保留模板中的 `COMPOSE_PROFILES=local-db`，填写不同的 `MYSQL_PASSWORD` 和 `MYSQL_ROOT_PASSWORD`（可在私有终端分别运行 `openssl rand -hex 32` 生成）。旧版升级需补齐这三行。数据库名和应用用户默认均为 `syncreel`。首次启动初始化 `mysql_data` 卷；已有卷修改环境变量不会重置密码。仅容器内网访问，不开放 3306。建议从 2 GB 内存开始评估实际占用。
+- **已有 MySQL**：删除 `COMPOSE_PROFILES` 和 `MYSQL_ROOT_PASSWORD`，设置 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`。使用独立 utf8mb4 库及仅限此库的 CREATE、SELECT、INSERT、UPDATE、DELETE 权限。跨主机配置可信证书并启用 `MYSQL_TLS=true`，使用证书匹配的主机名。容器内的 localhost 不是宿主机。
+
+每个库只运行一个房间服务。启动时自动执行版本化迁移；连接失败不会退回内存。房间、邀请摘要、队列和进度以单行 InnoDB 事务更新，提交后才广播。切片、暂停和定位立即保存，平时约每 15 秒保存检查点。队列最多 50 条，条目序列化总量上限 48 KiB。服务不保存影片、昵称、明文邀请或席位凭据。
+
+## 静态网页与公网 IP 后端
+
+需要独立的静态站和稳定、可从公网访问的 IPv4。请选择同一版本的 `syncreel-pages.zip` 与 `syncreel-server-ip.tar.gz`。
+
+### 1. 发布静态网页
+
+将 `syncreel-pages.zip` 上传至支持 ZIP 的静态托管服务，或解压后发布其中的 `index.html` 和 `assets/`。以 Cloudflare Pages 为例，可在 Workers & Pages 中选择 Pages 的直接上传方式。已有静态项目直接更新原项目，保留原站点地址。
+
+打开正式网址，先用「单人播放」验证网页和片源。记下浏览器地址栏中的网页来源。若配置了内容安全策略，需要允许连接选定服务的 HTTPS、WSS 地址，并允许加载对应的 HTTPS 媒体。子目录部署时，网页地址应以 `/` 结尾。
+
+两种部署均应完整发布 `assets/`，包括按需加载的 HLS、DASH 脚本。若配置 CSP，`media-src` 需允许片源和 `blob:`，`connect-src` 需允许清单、分片及字幕来源，`worker-src` 需允许 HLS 使用 `blob:`。启用 YouTube 时允许 `https://www.youtube.com` 的脚本和 iframe。按实际可信来源配置，不把房间服务当视频代理。
+
+### 2. 配置 Linux 服务
+
+将后端包上传至服务器 `/opt/`。以下命令需有目标目录写入权限和 Docker 操作权限。若使用完整源码，跳过解压，直接进入其 `deploy/` 目录。
 
 ```sh
-cp deploy/.env.example deploy/.env
+mkdir -p /opt/syncreel-ip
+tar -xzf /opt/syncreel-server-ip.tar.gz -C /opt/syncreel-ip
+cd /opt/syncreel-ip/deploy
+test -f .env || cp .env.ip.example .env
+nano .env
 ```
 
-把 `deploy/.env` 中的示例域名替换为自己的域名：
+```dotenv
+PUBLIC_IP=192.0.2.10
+WEB_ORIGINS=https://app.example.com
+```
+
+`PUBLIC_IP` 只填公网 IPv4，不带协议或端口。IP 模式固定使用 `/rooms/`。Caddy 使用 HTTP-01 申请并续期短期 IP 证书，需持续保留 80 端口的公网访问和证书数据卷。
+
+### 3. 启动并连接
+
+```sh
+docker compose -f compose.ip.yaml config --quiet
+docker compose -f compose.ip.yaml up -d --build --wait
+docker compose -f compose.ip.yaml ps
+```
+
+完成[上线检查](#上线检查)后，在静态网页点击「选择服务器」，填 `https://192.0.2.10/rooms/`（替换为实际地址），点击「测试连接」和「使用此服务器」。随后创建房间，受邀者确认服务器即可加入。直接访问 IP 根路径 `/` 返回 404 是预期行为。
+
+## 域名同机部署
+
+将域名 A 记录指向服务器公网 IPv4。只有 IPv6 确实可达时才添加 AAAA 记录。使用完整源码，或将本版本同域部署包上传到 `/opt/` 后解压。若直接使用源码，从其 `deploy/` 目录开始配置。
+
+```sh
+mkdir -p /opt/syncreel
+tar -xzf /opt/syncreel-d6.tar.gz -C /opt/syncreel
+cd /opt/syncreel/deploy
+test -f .env || cp .env.example .env
+nano .env
+```
 
 ```dotenv
 DOMAIN=watch.example.com
@@ -19,30 +93,115 @@ BASE_PATH=/rooms/
 VITE_DEFAULT_SERVER=/rooms/
 ```
 
-`DOMAIN` 不含协议。`WEB_ORIGINS` 填网页来源（协议、主机、非默认端口，不含路径或结尾斜杠），多个用英文逗号分隔。`BASE_PATH` 是服务端和 Caddy 共同使用的前缀，用 `/` 开头和结尾；同域托管不要占用网站根路径。`VITE_DEFAULT_SERVER` 是构建参数，改后重新构建网页。
+`DOMAIN` 不含协议。`BASE_PATH` 是 Caddy 和后端共用的服务前缀，首尾必须有 `/`，不要占用网页根路径。`VITE_DEFAULT_SERVER` 是构建参数，默认指向同域服务前缀。修改后要重新构建网页。
 
 ```sh
+docker compose -f compose.yaml config --quiet
+docker compose -f compose.yaml up -d --build --wait
+docker compose -f compose.yaml ps
+```
+
+打开 `https://watch.example.com/`，在默认服务器上测试连接。Caddy 托管网页并反向代理房间请求。若还要允许独立静态站访问，将其来源追加到 `WEB_ORIGINS`，重新运行 `docker compose -f compose.yaml up -d --wait`，网页中选择 `https://watch.example.com/rooms/`。
+
+## 上线检查
+
+容器健康检查覆盖内部 HTTP 和数据库连接。请从另一台设备通过实际 HTTPS 地址完成以下检查。示例使用默认 `/rooms/` 前缀。
+
+| 检查 | 预期结果 |
+| --- | --- |
+| 访问 `/rooms/healthz` | 浏览器信任证书，返回 `ok` |
+| 访问 `/rooms/api/info` | 返回 `service: SyncReel`、`capacity: 5`，`features` 包含 `members`、`rate`、`strict`、`queue`、`mediaControls` |
+| 网页「测试连接」 | 显示连接成功；网络面板中 `/rooms/ws` 成功升级为 WebSocket |
+| 新建房间并邀请第二台设备 | 双方能看到成员列表，同步播放、暂停和拖动 |
+
+**跨网验收**：选择所有设备均可访问、支持拖动且超过 7 分钟的 HTTPS MP4，首页短片不够长。A 播到 00:30，B 加入并暂停，拖到 02:00 后双方仍暂停。A 恢复播放 5 分钟，B 刷新后应跟上约 07:00 的进度。房主换片后两端停在新片开头。分别在同一 Wi-Fi 和手机关闭 Wi-Fi 后打开新邀请的场景测试。
+
+**多人验收**：三端改昵称、调速和同时定位，确认进度收敛；开启仅房主控制，验证普通成员控件禁用。严格等待时手动暂停，缓冲结束后应保持暂停。满五人时刷新不重复占座，第六人被拒。测试手机锁屏、切网恢复、房主退出交接、移除成员、旧邀请失效和解散。
+
+**队列与恢复**：建空房，成员添加两次相同视频，房主选片、排序并打开连播。验证自然结束只切一条，手动切换暂停。记下暂停进度，私下保留邀请，在测试环境重启 `server` 后通过有效邀请重新加入，核对队列、倍速和暂停位置。旧席位失效，第一位重新加入者成为房主。
+
+**播放器验收**：在目标设备分别打开 MP4、WebM、HLS、DASH 点播样片，检查首帧、声音、前后拖动、暂停、倍速、切片和退出后分片请求是否停止。多人测试时确认音量、画中画、字幕、音轨和清晰度只影响本机。允许嵌入的 YouTube 视频另测登录、地区、广告、自动播放和同步限制。
+
+**成员本机换源**：房主暂停在非零进度，开启「仅房主控制」。成员点「更换本机片源」，用同版视频的另一个 HTTPS 地址测试。成员应停在相同进度，房主片源和队列不变。恢复播放后检查同步，再测试「恢复房间片源」和房主换集。若提示时长不符，检查是否相差超过 0.5 秒；若无法定位，检查本机源的 Range 和片头索引。
+
+## 升级与回退
+
+**从 v0.6.0 到 v0.6.1**：仅网页功能变化，无新增环境变量、数据库迁移或协议变更。独立静态站只需重新发布 `syncreel-pages.zip`，回退时恢复上一版 ZIP。同域部署更新源码后，在 `deploy/` 下运行 `docker compose -f compose.yaml up -d --build --no-deps proxy`，回退时用上一版源码重建 `proxy`。客户端刷新后生效。若站点设置了 CSP，请允许备用片源的媒体、清单及分片来源。私有链接不应写入部署配置。
+
+**从 v0.6 之前升级**：网页和房间服务必须配套更新。先结束观影，保留上一版部署包，私下备份 `.env` 和 Caddy 的 `caddy_data`、`caddy_config` 卷。沿用原部署目录和 Compose 项目名。v0.2/v0.3 的内存房间不能迁移，升级时按[数据库配置](#数据库配置)补齐 `.env` 后重新建房。
+
+已使用 MySQL 时先停止 `server`，将备份放到部署目录之外。以下为同机示例（域名模式换用 `compose.yaml`）。外接数据库使用相应管理工具执行一致性备份与恢复。
+
+```sh
+umask 077
+docker compose -f compose.ip.yaml stop server
+docker compose -f compose.ip.yaml exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysqldump --single-transaction --no-tablespaces --skip-triggers --set-gtid-purged=OFF -u "$MYSQL_USER" "$MYSQL_DATABASE"' > ../rooms-backup.sql
+```
+
+确认备份成功并在隔离环境试恢复。回退时先停写，将备份导入新的空库（例如同机空卷初始化后运行 `docker compose -f compose.ip.yaml exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' < ../rooms-backup.sql`），再启动匹配版本。过期房间仍会清理。不要用旧服务直接写新版本的库。
+
+**公网 IP 模式**：把同版本后端包上传至 `/opt/`，在原部署目录执行：
+
+```sh
+cd /opt/syncreel-ip
+tar -xzf /opt/syncreel-server-ip.tar.gz
 cd deploy
-docker compose config --quiet
-docker compose up -d --build --wait
-docker compose ps
+nano .env
+docker compose -f compose.ip.yaml config --quiet
+docker compose -f compose.ip.yaml up -d --build --wait
+docker compose -f compose.ip.yaml ps
 ```
 
-浏览器打开 `https://watch.example.com/rooms/healthz` 应显示 `ok`，`/rooms/api/info` 应返回 SyncReel v2 信息。再打开 `https://watch.example.com/`，检查浏览器证书有效，点服务器名称 → 测试连接。网络面板中 `/rooms/ws` 应为 101 升级。Caddy 自动管理 HTTPS，同一前缀原样反代到内网服务。容器的健康检查只检查内部 HTTP。
+确认服务发现返回新版能力后，将同版本网页 ZIP 发布到原静态站，刷新浏览器。若代理配置也已变化或代理未启动，使用首次部署的完整启动命令。
 
-**独立静态站**：把实际网页来源也加入 `WEB_ORIGINS`，重新执行 `docker compose up -d --wait`。在项目根目录运行下列命令，部署 `syncreel-web/dist/` 的内容到静态主机。子目录 URL 应以 `/` 结尾；注意允许 `connect-src https: wss:`、`media-src https:`。如无默认服务器，将构建变量赋空字符串。
+**域名模式**：在原部署目录更新整套源码或解压新版同域包，保留 `deploy/.env`。进入 `deploy/`，重新执行域名模式的配置检查、构建和启动命令。
+
+**回退**：恢复上一个版本的配套源码或部署包和相应配置，沿用项目名重新构建。独立静态站也要恢复配套网页。不要执行 `down -v` 删除证书卷。回退后重新做[上线检查](#上线检查)。
+
+## 故障排查
+
+下列命令从服务器 `deploy/` 目录运行。域名模式把 `compose.ip.yaml` 替换为 `compose.yaml`。只在本机查看日志，分享前移除可识别的地址、身份和凭据。
 
 ```sh
-VITE_DEFAULT_SERVER=https://watch.example.com/rooms/ npm run build
+docker compose -f compose.ip.yaml ps
+docker compose -f compose.ip.yaml logs --tail=50 server
+docker compose -f compose.ip.yaml logs --tail=50 proxy
 ```
 
-**故障定位**：
+| 现象 | 优先检查 |
+| --- | --- |
+| 找不到模板或 Compose 文件 | 确认已解压对应包，当前目录是其中的 `deploy/`。 |
+| `address already in use` | 检查 80、443 是否已被其他代理占用，避免停掉仍承载其他站点的服务。 |
+| 证书不受信任 | 检查公网地址、DNS、入站端口及代理签发日志。证书必须匹配访问地址，不要跳过校验。 |
+| 直接打开接口成功，网页返回 403 | `WEB_ORIGINS` 必须与网页实际来源精确匹配。去掉路径和末尾斜杠后，执行对应的 `docker compose -f compose.ip.yaml up -d --wait`。 |
+| API 正常，WebSocket 失败 | 核对 `/rooms/` 前缀、`Origin` 和代理升级头，避免重定向。外层代理空闲超时应大于 35 秒。 |
+| 启动时返回 502 | 等服务健康后重试 `api/info`；持续失败时检查后端及反代日志。 |
+| 邀请失效或房满 | 更新邀请、移除成员或解散会使旧邀请失效。掉线席位保留 60 秒，空房 30 分钟后清理。 |
+| 数据保存失败或健康检查 503 | 检查数据库健康、卷空间、权限与连接参数，修复后再提交操作。勿删除数据卷。 |
+| 已连接但无法播放 | 各设备先单人验证 HTTPS 直链、解码和拖动能力。浏览器阻止自动播放时点击「进入观影」。 |
+| 直链能播但无法跳转 | 检查源站 Range 请求和 206 响应、索引及编码；房间里有成员不支持定位时会限制共同操作。 |
+| 清单或分片失败 | 核对 MIME、清单相对路径和所有分片的跨域响应头。无后缀地址需支持跨域 HEAD 且返回正确 MIME。浏览器缺少 MSE、编解码器或源站拒绝访问时请换源。 |
+| 嵌入失败 | 检查平台是否允许嵌入，来源策略是否允许 iframe 发送网页来源。直播、受保护媒体与普通网页不保证可播放。 |
 
-- 健康检查失败：先看 `docker compose ps` 和 `docker compose logs --tail=50 server`，核对 `BASE_PATH`、DNS、80/443、防火墙和证书。不要把邀请链接贴入日志。
-- API 通但连接失败：核对 `WEB_ORIGINS`，反代保留 `Origin`、路径和 WebSocket 升级头；避免重定向，外层代理的空闲超时应大于 35 秒。网页每 5 秒发心跳，超过 25 秒未收到回应提示断开，服务端在约 35～40 秒无消息后清理连接。
-- 服务重启：启动期间反代可能暂时返回 502；等 `api/info` 返回 200 后再刷新。内存房间已失效，需重新建房。D3 网页和服务需配套升级。
-- 邀请失效：移除成员、更新邀请或解散会使原邀请失效。房主主动退出或掉线保留 60 秒后超时，会自动转交给在线成员。每房五席，空房 30 分钟后清理。实例最多 100 间房、256 个连接；每连接每秒 40 帧、每帧最多 16 KiB。
-- 已连接但无法播放：分别用单人模式验证两端的 HTTPS MP4、解码及拖动。服务不代理视频。自动播放被阻止时点「进入观影」。不要共享含访问凭据的地址。
-- 备份与回退：D3 没有房间数据备份。保留整套源码、锁文件和 `deploy/.env`；安全备份 Caddy 的 `caddy_data`、`caddy_config` 卷，恢复时沿用 Compose 项目名。升级前记录当前版本；如需回退，在上一份完整项目中用相同配置和项目名重新构建并启动。`docker compose down` 停止服务并保留卷。重建房间服务后旧邀请失效。
+单实例最多 100 间房、256 个连接，每个连接每秒最多 40 帧、每帧最多 16 KiB。客户端每 5 秒发送心跳，超过 25 秒未收到回应会尝试恢复。服务端在约 35～40 秒无消息后清理连接。
 
-**双真机验收**：准备双方可访问、超过 7 分钟且支持拖动的 HTTPS MP4，首页短片不够长。Mac 播至 00:30，Android 用新邀请加入，手机暂停并拖至 02:00，确认两端仍暂停。Mac 恢复播放 5 分钟，手机刷新后应跟上约 07:00 的当前进度。房主换片，确认两端都停在新片开头。先测同一 Wi-Fi，再在打开新邀请**之前**关闭手机 Wi-Fi，使用移动网络重复。按[路线图](../doc/ROADMAP.md)分别记录入房、首帧、跳转、重入和失败阶段。
+## 生成部署包
+
+在完整源码根目录执行。需要 Node.js、npm、`zip` 和 `tar`。脚本按文件类型和路径收集发布内容，输出至 `releases/v<版本号>/`，**同版本重打会更新同名文件**。构建前检查源码目录没有私有文件，不要把实际服务器地址或密钥写进网页构建变量。
+
+```sh
+(
+  set -eu
+  npm ci
+  VITE_DEFAULT_SERVER= npm run check
+  node deploy/package.mjs
+)
+```
+
+| 文件 | 上传目标 |
+| --- | --- |
+| `syncreel-pages.zip` | 静态站，顶层为 `index.html` 和 `assets/`，不预设服务器 |
+| `syncreel-server-ip.tar.gz` | 公网 IP 后端，只带网页工作区的包清单，不包含网页源码或静态资源 |
+| `syncreel-d6.tar.gz` | 域名同机部署，含网页源码、服务端、共享模块和构建配置 |
+
+上传前用 `unzip -l` 或 `tar -tzf` 核对内容。两个服务器包均应包含 `deploy/README.md` 和各自的示例模板，不应包含真实 `.env`、密钥或证书。

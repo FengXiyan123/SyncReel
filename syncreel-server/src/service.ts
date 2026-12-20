@@ -1,9 +1,11 @@
 import { createServer } from 'node:http'
 import { WebSocket, WebSocketServer } from 'ws'
 import { clientMessage, info, version, type ServerMessage } from '@syncreel/shared/protocol'
-import { Room, type Peer } from './room.ts'
+import type { Peer } from './room.ts'
+import { Channel } from './channel.ts'
+import type { Checkpoint, Store } from './store.ts'
 
-type Options = { origins: string[]; basePath: string; now?: () => number }
+type Options = { origins: string[]; basePath: string; now?: () => number; store?: Store; saved?: Checkpoint[] }
 
 type Wire = { bufferedAmount: number; readyState: number; send: (data: string) => void; terminate: () => void }
 
@@ -25,9 +27,15 @@ export function createOutbox(socket: Wire) {
   return { send, flush() { if (pending) send(pending) } }
 }
 
-export function createService({ origins, basePath, now = () => performance.now() }: Options) {
+export function createService({ origins, basePath, now = () => performance.now(), store, saved }: Options) {
   if (!/^\/(?:[\w-]+\/)*$/.test(basePath)) throw new Error('BASE_PATH 应为 / 或 /rooms/ 等路径')
-  const rooms = new Map<string, Room>()
+  const rooms = new Map<string, Channel>()
+  function register(url: string, data?: Checkpoint) {
+    const channel = new Channel(url, now, () => rooms.delete(channel.id), store, data)
+    rooms.set(channel.id, channel)
+    return channel
+  }
+  for (const data of saved ?? []) register('', data)
   const outboxes = new Set<ReturnType<typeof createOutbox>>()
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024, perMessageDeflate: false })
   const server = createServer((request, response) => {
@@ -37,7 +45,11 @@ export function createService({ origins, basePath, now = () => performance.now()
     response.setHeader('Vary', 'Origin')
     response.setHeader('Cache-Control', 'no-store')
     if (request.method !== 'GET') return response.writeHead(405).end()
-    if (request.url === basePath + 'healthz') return response.end('ok')
+    if (request.url === basePath + 'healthz') {
+      if (!store) return response.end('ok')
+      void store.healthy().then(ok => response.writeHead(ok ? 200 : 503).end(ok ? 'ok' : 'unavailable'))
+      return
+    }
     if (request.url !== basePath + 'api/info') return response.writeHead(404).end()
     response.setHeader('Content-Type', 'application/json')
     response.end(JSON.stringify(info))
@@ -52,7 +64,7 @@ export function createService({ origins, basePath, now = () => performance.now()
   })
 
   function attach(socket: WebSocket) {
-    let room: Room | undefined
+    let room: Channel | undefined
     let deadline = now() + 10_000
     let windowStart = now()
     let count = 0
@@ -61,18 +73,24 @@ export function createService({ origins, basePath, now = () => performance.now()
     }, 5000)
     const outbox = createOutbox(socket)
     outboxes.add(outbox)
+    function emit(send: () => void) {
+      if (room) room.emit(send)
+      else send()
+    }
     const peer: Peer = {
-      send: outbox.send,
+      send: message => emit(() => outbox.send(message)),
       reject(code, fatal = false) {
-        peer.send({ type: 'REJECT', code, fatal })
-        if (fatal) socket.close(1008, code)
+        emit(() => {
+          outbox.send({ type: 'REJECT', code, fatal })
+          if (fatal) socket.close(1008, code)
+        })
       },
     }
     socket.on('error', () => socket.terminate())
     socket.on('close', () => {
       clearInterval(timeout)
       outboxes.delete(outbox)
-      room?.leave(peer, false, now())
+      room?.run((draft, time) => draft.leave(peer, false, time), undefined, false, true)
     })
     socket.on('message', (raw, binary) => {
       if (socket.readyState !== WebSocket.OPEN) return
@@ -96,26 +114,24 @@ export function createService({ origins, basePath, now = () => performance.now()
         }
         if (message.type === 'CREATE') {
           if (rooms.size >= 100) return peer.reject('LIMIT', true)
-          const created = new Room(message.url, time, () => rooms.delete(created.id))
-          rooms.set(created.id, created)
-          room = created
+          room = register(message.url ?? '')
         } else {
           room = rooms.get(message.roomId)
           if (!room) return peer.reject('EXPIRED', true)
         }
-        return room.enter(peer, message, time)
+        return room.run((draft, at) => draft.enter(peer, message, at), peer, true)
       }
       if (!room) return peer.reject('INVALID', true)
       if (message.type === 'LEAVE') {
-        room.leave(peer, true, time, message.successor)
+        room.run((draft, at) => draft.leave(peer, true, at, message.successor), undefined, false, true)
         socket.close(1000)
         return
       }
-      room.handle(peer, message, time)
+      room.run((draft, at) => draft.handle(peer, message, at), peer)
     })
   }
   const ticker = setInterval(() => {
-    for (const room of rooms.values()) room.tick(now())
+    for (const room of rooms.values()) room.tick()
     for (const outbox of outboxes) outbox.flush()
   }, 500)
   server.on('close', () => {

@@ -4,6 +4,13 @@ import { clientMessage, endpoint, inviteUrl, parseInvite, socketUrl, info } from
 const server = 'https://room.test:9443/a/b/'
 const invite = { server, roomId: crypto.randomUUID(), key: 'a'.repeat(64) }
 
+it('reduces platform links to a public video ID without forwarding query data', () => {
+  const create = { type: 'CREATE', version: 2, client: 'web', capabilities: ['play', 'seek', 'rate'] }
+  const url = 'https://www.youtube.com/watch?v=abcdefghijk&list=discard#t'
+  expect(clientMessage.parse({ ...create, url })).toMatchObject({ url: 'https://youtu.be/abcdefghijk' })
+  expect(clientMessage.safeParse({ ...create, url: url.replace('youtube.com', 'youtube.com.example.org') }).success).toBe(false)
+})
+
 it('advertises five seats and validates names and scoped commands', () => {
   expect(info.capacity).toBe(5)
   const request = { type: 'MANAGE', sessionId: crypto.randomUUID(), opId: crypto.randomUUID() }

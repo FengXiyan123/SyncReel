@@ -1,6 +1,6 @@
 import {
   endpoint, errors, serverMessage, socketUrl, type ClientMessage, type Hello,
-  type Management, type Welcome,
+  type Controls, type Management, type QueueAction, type Welcome,
 } from './protocol.ts'
 import { advance, Clock, isNewer, loaded, positionAt, selectMedia, type Action, type Snapshot } from './timeline.ts'
 
@@ -213,11 +213,11 @@ export class Session {
     return positionAt(state, this.solo ? now : this.clock.at(now))
   }
 
-  ready(mediaId: string, duration: number) {
+  ready(mediaId: string, duration: number, controls?: Controls) {
     const state = this.view.state!
     if (state.mediaId !== mediaId) return
     if (this.solo) this.update({ state: loaded(state, duration, performance.now()) })
-    else this.send({ type: 'READY', sessionId: state.sessionId, mediaId, round: state.round, duration })
+    else this.send({ type: 'READY', sessionId: state.sessionId, mediaId, round: state.round, duration, controls })
   }
 
   report(mediaId: string, round: number, type: 'BUFFERING' | 'BLOCKED') {
@@ -244,10 +244,16 @@ export class Session {
     else this.send({ type: 'INTENT', sessionId: state.sessionId, mediaId: state.mediaId, opId: crypto.randomUUID(), action })
   }
 
-  change(url: string) {
+  editQueue(action: QueueAction, expected = this.view.state) {
+    if (!expected?.queue) return
+    this.send({ type: 'QUEUE_OP', sessionId: expected.sessionId, mediaId: expected.mediaId,
+      queueRevision: expected.queue.queueRevision, action, opId: crypto.randomUUID() })
+  }
+
+  change(url: string, expected = this.view.state) {
     const state = this.view.state!
     if (this.solo) this.update({ state: selectMedia(url, performance.now(), state) })
-    else this.send({ type: 'CHANGE', sessionId: state.sessionId, mediaId: state.mediaId, opId: crypto.randomUUID(), url })
+    else this.editQueue({ type: 'REPLACE', url }, expected)
   }
 
   private fail(error: string) {

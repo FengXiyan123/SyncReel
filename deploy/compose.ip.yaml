@@ -1,6 +1,9 @@
 name: syncreel-ip
 services:
+  mysql:
+    extends: { file: compose.db.yaml, service: mysql }
   server:
+    extends: { file: compose.db.yaml, service: backend }
     build:
       context: ..
       dockerfile: deploy/Dockerfile
@@ -33,5 +36,6 @@ services:
       - caddy_data:/data
       - caddy_config:/config
 volumes:
+  mysql_data:
   caddy_data:
   caddy_config:

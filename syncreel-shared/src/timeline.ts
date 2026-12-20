@@ -20,11 +20,41 @@ export const localUrl = z.string().trim().max(8192).refine(value => {
   return !url.username && !url.password && !/^#(?:t|xywh)=/i.test(url.hash)
 }, '请填写可直接播放的 HTTPS 视频地址')
 
-export const mediaUrl = localUrl.refine(value => !/[?#]/.test(value))
+export function youtubeId(value: string) {
+  if (!URL.canParse(value)) return
+  const url = new URL(value)
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return
+  const host = url.hostname.replace(/^(www|m)\./, '')
+  const id = host === 'youtu.be' ? url.pathname.slice(1) :
+    host === 'youtube.com' ? (url.pathname === '/watch' ? url.searchParams.get('v') :
+      url.pathname.match(/^\/(?:embed|shorts)\/([^/]+)$/)?.[1]) : undefined
+  return id && /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : undefined
+}
+
+// Never transmit the original watch URL's tracking or access parameters.
+export const mediaUrl = localUrl.transform(value => {
+  const id = youtubeId(value)
+  return id ? `https://youtu.be/${id}` : value
+}).refine(value => !/[?#]/.test(value))
+
+export const queue = z.object({
+  queueRevision: z.int().nonnegative(),
+  autoplay: z.boolean(),
+  items: z.array(z.object({
+    itemId: z.uuid(), url: mediaUrl, addedBy: z.uuid().optional(),
+  })).max(50),
+})
+export type Queue = z.infer<typeof queue>
 
 const seconds = z.number().nonnegative()
 export const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const
 const rate = z.literal(rates)
+export const checkpoint = z.strictObject({
+  id: z.uuid(), inviteDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  hostOnly: z.boolean(), strict: z.boolean(), queue, itemId: z.uuid().nullable(),
+  duration: seconds, positionSec: seconds, rate, expiresAt: z.int().positive(),
+}).refine(c => c.positionSec <= c.duration &&
+  (c.itemId ? c.queue.items.some(i => i.itemId === c.itemId) : !c.duration))
 export const action = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('PLAY') }),
   z.strictObject({ type: z.literal('PAUSE') }),
@@ -35,18 +65,21 @@ export type Action = z.infer<typeof action>
 
 export const snapshot = z.object({
   sessionId: z.uuid(),
-  itemId: z.uuid(),
+  itemId: z.uuid().nullable(),
+  queue: queue.optional(),
   mediaId: z.uuid(),
   revision: z.int().nonnegative(),
   round: z.int().nonnegative(),
-  url: mediaUrl,
+  url: z.union([mediaUrl, z.literal('')]),
   duration: seconds,
   positionSec: seconds,
   serverTimeMs: seconds,
   rate,
   intent: z.enum(['play', 'pause']),
-  phase: z.enum(['loading', 'playing', 'waiting', 'paused', 'ended']),
-}).refine(s => s.positionSec <= s.duration &&
+  phase: z.enum(['empty', 'loading', 'playing', 'waiting', 'paused', 'ended']),
+}).refine(s => s.phase === 'empty'
+  ? !s.url && s.itemId === null && !s.duration && !s.positionSec && s.intent === 'pause'
+  : !!s.url && !!s.itemId && s.positionSec <= s.duration &&
   (s.phase === 'loading' ? s.duration === 0 :
     s.duration > 0 && (s.phase === 'playing' || s.phase === 'waiting') === (s.intent === 'play')))
 export type Snapshot = z.infer<typeof snapshot>
@@ -63,13 +96,13 @@ export function isNewer(current: Snapshot, next: Snapshot) {
 export function selectMedia(url: string, now: number, previous?: Snapshot): Snapshot {
   return {
     sessionId: previous?.sessionId ?? crypto.randomUUID(),
-    itemId: crypto.randomUUID(),
+    itemId: url ? crypto.randomUUID() : null,
     mediaId: crypto.randomUUID(),
     revision: (previous?.revision ?? 0) + 1,
     round: (previous?.round ?? 0) + 1,
     url, serverTimeMs: now, duration: 0, positionSec: 0, rate: 1,
-    intent: previous ? 'pause' : 'play',
-    phase: 'loading',
+    intent: previous || !url ? 'pause' : 'play',
+    phase: url ? 'loading' : 'empty',
   }
 }
 
@@ -81,7 +114,7 @@ export function loaded(s: Snapshot, duration: number, now: number): Snapshot {
 
 // Re-anchor only on the authority. Seeking never doubles as a play/pause command.
 export function advance(s: Snapshot, command: Action | null, now: number): Snapshot {
-  if (s.phase === 'loading') return s
+  if (s.phase === 'loading' || s.phase === 'empty') return s
   let positionSec = positionAt(s, now)
   let intent = s.intent
   let round = s.round

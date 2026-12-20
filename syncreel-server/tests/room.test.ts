@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import type { ClientMessage, Hello, Management, ServerMessage } from '@syncreel/shared/protocol'
+import type { ClientMessage, Hello, Management, QueueAction, ServerMessage } from '@syncreel/shared/protocol'
 import { Room, type Peer } from '../src/room.ts'
 
 const url = 'https://video.test/test.mp4'
@@ -39,6 +39,68 @@ function setup() {
   send(b, ready, 3)
   return { room, dispose, a, b, send, manage, join, report, ready }
 }
+
+it('serializes conflicting edits by ID, requires confirmation and keeps duplicate URLs distinct', () => {
+  const { a, b, report, send } = setup()
+  const edit = (p: typeof a, queueRevision: number, action: QueueAction) => send(p, {
+    type: 'QUEUE_OP', mediaId: report.mediaId, sessionId: report.sessionId,
+    opId: crypto.randomUUID(), action, queueRevision,
+  }, 10)
+  edit(b, 0, { type: 'ADD', url })
+  const [first, second] = a.last('SNAPSHOT').state.queue!.items
+  expect(first.itemId).not.toBe(second.itemId)
+  edit(b, 1, { type: 'REMOVE', itemId: first.itemId, confirmCurrent: true })
+  expect(b.last('REJECT').code).toBe('FORBIDDEN')
+  edit(a, 1, { type: 'MOVE', itemId: second.itemId, targetId: first.itemId })
+  edit(b, 1, { type: 'REMOVE', itemId: second.itemId })
+  expect(b.last('REJECT').code).toBe('CONFLICT')
+  expect(b.last('SNAPSHOT').state.queue!.items).toEqual([second, first])
+  edit(b, 2, { type: 'REMOVE', itemId: second.itemId })
+  edit(a, 3, { type: 'REMOVE', itemId: first.itemId })
+  expect(a.last('REJECT').code).toBe('FORBIDDEN')
+  edit(a, 3, { type: 'REMOVE', itemId: first.itemId, confirmCurrent: true })
+  expect(b.last('SNAPSHOT').state).toMatchObject({ phase: 'empty', itemId: null, queue: { items: [] } })
+})
+
+it('advances once for five simultaneous ends, rejects stale playback and stops at the last item', () => {
+  const { room, a, b, join, report, send, ready } = setup()
+  const group = [a, b, peer(), peer(), peer()]
+  for (const p of group.slice(2)) {
+    room.enter(p.socket, join, 4)
+    send(p, ready, 5)
+  }
+  const operation = { type: 'QUEUE_OP', sessionId: report.sessionId, mediaId: report.mediaId } as const
+  send(a, { ...operation, opId: crypto.randomUUID(), queueRevision: 0, action: { type: 'ADD', url } }, 10)
+  send(a, { ...operation, opId: crypto.randomUUID(), queueRevision: 1, action: { type: 'AUTOPLAY', enabled: true } }, 20)
+  send(b, { type: 'ENDED', ...report }, 30)
+  expect(a.last('SNAPSHOT').state.mediaId).toBe(report.mediaId)
+  for (const p of group) send(p, { type: 'ENDED', ...report }, 480001)
+  const next = a.last('SNAPSHOT').state
+  expect(next).toMatchObject({ intent: 'play', phase: 'loading', queue: { queueRevision: 3 } })
+  expect(next.itemId).toBe(next.queue!.items[1].itemId)
+  send(b, { ...operation, type: 'INTENT', action: { type: 'PAUSE' }, opId: crypto.randomUUID() }, 480002)
+  expect(b.last('REJECT').code).toBe('STALE')
+  send(a, { ...ready, mediaId: next.mediaId, round: next.round }, 480003)
+  room.tick(960004)
+  expect(a.last('SNAPSHOT').state.phase).toBe('ended')
+})
+
+it('intersects effective controls and excludes a blocked player', () => {
+  const { a, b, send, ready } = setup()
+  const change = (p: typeof a) => send(p, { type: 'INTENT', opId: crypto.randomUUID(),
+    sessionId: ready.sessionId, mediaId: ready.mediaId, action: { type: 'RATE', value: 2 } }, 10)
+  change(a)
+  send(b, { ...ready, controls: { seek: false, rates: [1] } }, 10)
+  expect(a.last('MEMBERS').roster.controls).toEqual({ seek: false, rates: [1] })
+  expect(a.last('SNAPSHOT').state.rate).toBe(1)
+  change(a)
+  expect(a.last('REJECT').code).toBe('FORBIDDEN')
+  send(b, { type: 'BLOCKED', mediaId: ready.mediaId, sessionId: ready.sessionId, round: ready.round }, 10)
+  change(a)
+  expect(a.last('SNAPSHOT').state.rate).toBe(2)
+  change(b)
+  expect(b.last('REJECT').code).toBe('NOT_READY')
+})
 
 it('guards playback and administration independently and revokes old access on removal', () => {
   const { room, a, b, send, manage, join, report } = setup()

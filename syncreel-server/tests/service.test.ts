@@ -4,6 +4,7 @@ import WebSocket from 'ws'
 import { Session } from '@syncreel/shared/client'
 import { info, serverMessage, type ServerMessage } from '@syncreel/shared/protocol'
 import { createService, createOutbox } from '../src/service.ts'
+import type { Store, Checkpoint } from '../src/store.ts'
 
 const origin = 'https://web.test'
 const hello = { version: 2, client: 'extension', capabilities: ['play', 'seek'] }
@@ -38,8 +39,8 @@ afterEach(() => {
   for (const stop of cleanup.splice(0).reverse()) stop()
 })
 
-async function start() {
-  const service = createService({ origins: [origin], basePath: '/test/' })
+async function start(options: { store?: Store; saved?: Checkpoint[] } = {}) {
+  const service = createService({ origins: [origin], basePath: '/test/', ...options })
   service.listen(0, '127.0.0.1')
   await once(service, 'listening')
   cleanup.push(() => service.close())
@@ -47,6 +48,46 @@ async function start() {
   if (!address || typeof address === 'string') throw new Error('no port')
   return `http://127.0.0.1:${address.port}/test/`
 }
+
+it('does not publish a failed commit; restart keeps the checkpoint but invalidates the old session', async () => {
+  let saved: Checkpoint | undefined
+  const save = vi.fn(async (data: Checkpoint) => { saved = data })
+  const store = { save, remove: vi.fn(), healthy: async () => true }
+  const base = await start({ store })
+  const a = await connect(base)
+  a.send(create)
+  const { roomId, inviteKey: key, state, resumeKey } = await a.read('WELCOME')
+  const b = await connect(base)
+  b.send({ ...hello, type: 'JOIN', roomId, key })
+  await b.read('WELCOME')
+  const { mediaId, sessionId, round } = state
+  const edit = { type: 'QUEUE_OP', opId: crypto.randomUUID(), mediaId, sessionId,
+    queueRevision: 0, action: { type: 'ADD', url: create.url } }
+  save.mockRejectedValueOnce(new Error('failed write'))
+  a.send(edit)
+  expect((await a.read('REJECT')).code).toBe('STORAGE')
+  expect(saved!.queue.items).toHaveLength(1)
+  a.send(edit)
+  expect((await b.read('SNAPSHOT')).state.queue!.items).toHaveLength(2)
+  a.send({ type: 'READY', mediaId, sessionId, round, duration: 180 })
+  await a.read('SNAPSHOT')
+  await a.read('SNAPSHOT')
+  a.send({ type: 'INTENT', mediaId, sessionId, opId: crypto.randomUUID(), action: { type: 'SEEK', value: 70 } })
+  await a.read('SNAPSHOT')
+  expect(JSON.stringify(saved)).not.toContain(key!)
+  expect(JSON.stringify(saved)).not.toContain(resumeKey)
+  const restart = await start({ store, saved: [saved!] })
+  const old = await connect(restart)
+  old.send({ ...hello, type: 'RESUME', roomId, resumeKey })
+  expect((await old.read('REJECT')).code).toBe('REJOIN')
+  const fresh = await connect(restart)
+  fresh.send({ ...hello, type: 'JOIN', roomId, key })
+  const restored = await fresh.read('WELCOME')
+  expect(restored.state).toMatchObject({ itemId: state.itemId, phase: 'paused', positionSec: 70 })
+  expect(restored.state.sessionId).not.toBe(sessionId)
+  expect(restored.state.mediaId).not.toBe(mediaId)
+  expect(restored.state.queue!.items).toHaveLength(2)
+})
 
 async function connect(url: string, source = origin) {
   const socket = new WebSocket(url.replace('http:', 'ws:') + 'ws', { origin: source })

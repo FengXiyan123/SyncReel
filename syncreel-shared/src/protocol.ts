@@ -1,11 +1,11 @@
 import { z } from 'zod'
 
-import { action, mediaUrl, snapshot } from './timeline.ts'
+import { action, mediaUrl, rates, snapshot } from './timeline.ts'
 
 export const version = 2
 export const info = {
   service: 'SyncReel', minVersion: version, maxVersion: version,
-  features: ['mp4', 'seek', 'resume', 'members', 'rate', 'strict'], capacity: 5, ws: 'ws',
+  features: ['mp4', 'seek', 'resume', 'members', 'rate', 'strict', 'queue', 'mediaControls'], capacity: 5, ws: 'ws',
 }
 
 export function endpoint(value: string) {
@@ -31,7 +31,7 @@ export function socketUrl(server: string, data: unknown) {
   const { minVersion, maxVersion, features, ws } = result.data
   if (minVersion > version || maxVersion < version) throw new Error('服务器协议版本不兼容。')
   if (!features.includes('mp4')) throw new Error('服务器不支持 MP4 房间。')
-  if (!features.includes('members')) throw new Error('请先将房间服务器升级至 v0.3 或更高版本。')
+  if (!features.includes('queue') || !features.includes('mediaControls')) throw new Error('请先将房间服务器升级至 v0.6 或更高版本。')
   const url = new URL(ws, endpoint(server))
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   return url.href
@@ -82,7 +82,11 @@ const management = z.discriminatedUnion('type', [
 export type Management = z.infer<typeof management>
 const status = z.enum(['loading', 'ready', 'buffering', 'blocked', 'offline'])
 export type Status = z.infer<typeof status>
+const controls = z.strictObject({ seek: z.boolean(),
+  rates: z.array(z.literal(rates)).max(rates.length).refine(values => values.includes(1)) })
+export type Controls = z.infer<typeof controls>
 const roster = z.object({
+  controls,
   members: z.array(z.object({ id, name: nickname, host: z.boolean(), status })).max(info.capacity),
   hostOnly: z.boolean(), strict: z.boolean(), waitExpired: z.boolean(),
 })
@@ -90,11 +94,22 @@ export type Roster = z.infer<typeof roster>
 const media = { sessionId: id, mediaId: id }
 const operation = { ...media, opId: id }
 const report = { ...media, round: z.int().positive() }
+const queueAction = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('ADD'), url: mediaUrl }),
+  z.strictObject({ type: z.literal('REMOVE'), itemId: id, confirmCurrent: z.literal(true).optional() }),
+  z.strictObject({ type: z.literal('MOVE'), itemId: id, targetId: id }),
+  z.strictObject({ type: z.literal('SELECT'), itemId: id }),
+  z.strictObject({ type: z.literal('REPLACE'), url: mediaUrl }),
+  z.strictObject({ type: z.literal('CLEAR'), confirmed: z.literal(true) }),
+  z.strictObject({ type: z.literal('AUTOPLAY'), enabled: z.boolean() }),
+])
+export type QueueAction = z.infer<typeof queueAction>
 export const clientMessage = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('CREATE'), ...hello, url: mediaUrl }),
+  z.strictObject({ type: z.literal('CREATE'), ...hello, url: mediaUrl.optional() }),
+  z.strictObject({ type: z.literal('QUEUE_OP'), ...operation, queueRevision: z.int().nonnegative(), action: queueAction }),
   z.strictObject({ type: z.literal('JOIN'), ...hello, ...access }),
   z.strictObject({ type: z.literal('RESUME'), ...hello, roomId: id, resumeKey: key }),
-  z.strictObject({ type: z.literal('READY'), ...report, duration: z.number().positive() }),
+  z.strictObject({ type: z.literal('READY'), ...report, duration: z.number().positive(), controls: controls.optional() }),
   z.strictObject({ type: z.literal('BUFFERING'), ...report }),
   z.strictObject({ type: z.literal('BLOCKED'), ...report }),
   z.strictObject({ type: z.literal('MANAGE'), sessionId: id, opId: id, action: management }),
@@ -115,6 +130,10 @@ export const errors = {
   REMOVED: '你已被房主移出房间。', TARGET: '成员已离开或无法接任，请重新选择。',
   FORBIDDEN: '没有该操作的权限。', STALE: '影片或播放轮次已更新。',
   NOT_READY: '影片尚未就绪或时长不一致。', LIMIT: '请求过于频繁或服务器繁忙，请稍后重试。',
+  CONFLICT: '播放队列已更新，请核对最新顺序后重试。',
+  QUEUE_FULL: '队列已满或地址总长度超限，请先删除部分条目。',
+  STORAGE: '房间数据保存失败，操作未生效，请稍后重试。',
+  REJOIN: '席位已失效，请使用有效邀请重新加入。',
 }
 export type ErrorCode = keyof typeof errors
 const count = z.int().positive()

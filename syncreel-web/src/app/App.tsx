@@ -1,11 +1,13 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import type { Snapshot } from '@syncreel/shared/timeline'
+import { QueuePanel } from './QueuePanel'
 import {
   ArrowLeftIcon, CheckIcon, CopyIcon, FilmSlateIcon, PlayIcon, QuestionIcon,
   ShieldCheckIcon,
 } from '@phosphor-icons/react'
 import { Session } from '@syncreel/shared/client'
 import { inviteUrl, parseInvite, version, type Hello, type Invitation } from '@syncreel/shared/protocol'
-import { Player } from '../player/Player'
+import { Playback } from './Playback'
 import { SourceForm } from './SourceForm'
 import { ServerForm } from './ServerForm'
 import { defaults, listServers, remember } from './servers'
@@ -37,7 +39,7 @@ function Home({ open }: { open: (entry: Route) => void }) {
         <SourceForm onSubmit={(url, solo) => {
           if (solo) open({ mode: 'solo', url })
           else if (!server) setSettings(true)
-          else open({ mode: 'online', server: server.url, hello: { ...hello, type: 'CREATE', url } })
+          else open({ mode: 'online', server: server.url, hello: { ...hello, type: 'CREATE', url: url || undefined } })
         }} />
         <div className="mt-3 flex items-center justify-between gap-4">
           <button className="quiet min-w-0" aria-label="选择服务器" title={server?.url} onClick={() => setSettings(true)}>
@@ -63,7 +65,7 @@ function Home({ open }: { open: (entry: Route) => void }) {
       </Modal>}
       {help && <Modal title="使用帮助" close={() => setHelp(false)}>
         <ol className="grid list-decimal gap-4 pl-5 leading-7 text-slate-200">
-          <li>粘贴所有人都能访问的 HTTPS 视频直链。建议使用支持拖动的 MP4，普通网页链接无法播放。</li>
+          <li>粘贴所有人都能访问的 HTTPS 视频直链、HLS / DASH 点播清单或允许嵌入的 YouTube 链接。其他网页请换用直链。</li>
           <li>选择信任的服务器并创建房间，复制邀请链接发给朋友。持有链接的人可加入并获取视频地址。</li>
           <li>朋友打开链接后即可同步控制。若浏览器阻止播放，点「进入观影」即可跟上进度。音量和全屏只影响自己。</li>
           <li>服务方能看到视频地址与房间操作。断线自动重连，席位保留 60 秒。房主返回首页会自动交接，也可先指定新房主。</li>
@@ -100,7 +102,7 @@ function CopyInvite({ url }: { url: string }) {
 
 function Theater({ session, server }: { session: Session; server?: string }) {
   const { state, count, welcome, error, notice, reconnecting } = useSyncExternalStore(session.subscribe, session.getView)
-  const [replace, setReplace] = useState(false)
+  const [replace, setReplace] = useState<Snapshot>()
   const inviteKey = welcome?.inviteKey
   const resumeKey = welcome?.resumeKey
   const roomId = welcome?.roomId
@@ -119,14 +121,16 @@ function Theater({ session, server }: { session: Session; server?: string }) {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-xl font-semibold">{session.solo ? '单人播放' : '多人放映室'}</h1>
       <div className="flex flex-wrap items-center gap-4">
-        {session.host && <button className="quiet" disabled={reconnecting} onClick={() => setReplace(true)}><FilmSlateIcon />更换视频</button>}
+        {session.host && <button className="quiet" disabled={reconnecting} onClick={() => setReplace(state)}><FilmSlateIcon />{state.url ? '更换视频' : '选择视频'}</button>}
         {!reconnecting && welcome?.inviteKey && server && <CopyInvite key={welcome.inviteKey} url={inviteUrl(location.href,
           { server, roomId: welcome.roomId, key: welcome.inviteKey })} />}
       </div>
     </div>
     <div className={welcome ? 'cinema' : undefined}>
       <div className="min-w-0">
-        <Player key={state.mediaId} session={session} state={state} canControl={canControl} offline={reconnecting} />
+        {state.url ? <Playback key={state.mediaId} session={session} state={state} canControl={canControl}
+          offline={reconnecting} /> :
+          <section className="player grid min-h-48 place-items-center text-slate-300">待选片 · 添加视频后由房主选择播放</section>}
         {notice && <p role="alert">{notice}</p>}
         {server && <p role="status" className="flex flex-wrap items-center gap-2 text-sm text-slate-300">
           <span className={`size-2 rounded-full ${connected && !reconnecting ? 'bg-emerald-300' : 'bg-orange-300'}`} />
@@ -135,11 +139,12 @@ function Theater({ session, server }: { session: Session; server?: string }) {
               session.host ? '等待朋友加入 · 1 / 5' : '等待房主恢复 · 1 / 5'}
           <span className="break-all text-slate-400">{server}</span>
         </p>}
+        {welcome && state.queue && <QueuePanel state={state} session={session} welcome={welcome} disabled={reconnecting} />}
       </div>
       {welcome && <RoomPanel session={session} welcome={welcome} disabled={reconnecting} />}
     </div>
-    {replace && session.host && !reconnecting && <Modal title="更换视频" close={() => setReplace(false)}>
-      <SourceForm replace local={session.solo} onSubmit={url => { session.change(url); setReplace(false) }} />
+    {replace && session.host && !reconnecting && <Modal title="更换视频" close={() => setReplace(undefined)}>
+      <SourceForm mode={session.solo ? 'solo' : 'room'} onSubmit={url => { session.change(url, replace); setReplace(undefined) }} />
     </Modal>}
   </main>
 }
@@ -147,7 +152,7 @@ function Theater({ session, server }: { session: Session; server?: string }) {
 function Failure({ text }: { text: string }) {
   return <div className="center">
     <p role="alert">{text}</p>
-    <button className="secondary" onClick={() => location.reload()}>重新加载</button>
+    <button className="secondary" onClick={() => { clearSeat(); location.reload() }}>通过邀请重新加入</button>
   </div>
 }
 

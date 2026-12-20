@@ -1,9 +1,11 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   info, version, type ClientMessage, type ErrorCode, type Hello, type Management,
-  type Roster, type ServerMessage, type Status,
+  type Controls, type Roster, type ServerMessage, type Status,
 } from '@syncreel/shared/protocol'
-import { advance, loaded, positionAt, selectMedia, setWaiting, type Snapshot } from '@syncreel/shared/timeline'
+import { advance, loaded, positionAt, rates, selectMedia, setWaiting, type Snapshot } from '@syncreel/shared/timeline'
+import { edit, selectItem } from './queue.ts'
+import type { Checkpoint } from './store.ts'
 
 export type Peer = {
   send: (message: ServerMessage) => void
@@ -17,6 +19,7 @@ type Member = {
   peer?: Peer
   expires: number
   duration?: number
+  controls?: Controls
   status: Status
   stallSince?: number
   capabilities: Hello['capabilities']
@@ -24,14 +27,16 @@ type Member = {
 }
 
 const secret = () => randomBytes(32).toString('hex')
+const digest = (key: string) => createHash('sha256').update(key).digest('hex')
 const seatTTL = 60_000
 const emptyTTL = 30 * 60_000
 const stallDelay = 1500
 const waitLimit = 30_000
 
 export class Room {
-  readonly id = crypto.randomUUID()
+  readonly id: string
   private inviteKey = secret()
+  private restoredDigest?: string
   // Map iteration preserves join order even when a seat reconnects.
   private members = new Map<string, Member>()
   private host?: Member
@@ -44,13 +49,58 @@ export class Room {
   private state: Snapshot
   private dispose: () => void
 
-  constructor(url: string, now: number, dispose: () => void) {
+  constructor(url: string, now: number, dispose: () => void, saved?: Checkpoint) {
+    this.id = saved?.id ?? crypto.randomUUID()
     this.state = selectMedia(url, now)
+    const { itemId } = this.state
+    this.state.queue = { items: itemId ? [{ itemId, url }] : [], queueRevision: 0, autoplay: false }
     this.dispose = dispose
+    if (saved) {
+      this.restoredDigest = saved.inviteDigest
+      this.hostOnly = saved.hostOnly
+      this.strict = saved.strict
+      this.emptyUntil = now + Math.min(emptyTTL, saved.expiresAt - Date.now())
+      this.state = selectItem(this.state, saved.queue, saved.itemId, now)
+      if (saved.duration) this.state = { ...this.state, duration: saved.duration,
+        positionSec: saved.positionSec, rate: saved.rate, phase: 'paused' }
+    }
+  }
+
+  // Peer objects are stable handles. Copy mutable seat state; snapshots are immutable.
+  fork(): Room {
+    const draft: Room = Object.assign(Object.create(Room.prototype), this)
+    draft.members = new Map([...this.members].map(([id, m]) => [id, { ...m, seen: new Set(m.seen) }]))
+    draft.host = this.host && draft.members.get(this.host.id)
+    return draft
+  }
+
+  checkpoint(now: number): Checkpoint {
+    const { queue, itemId, duration, rate } = this.state
+    return { id: this.id, inviteDigest: this.restoredDigest ?? digest(this.inviteKey),
+      hostOnly: this.hostOnly, strict: this.strict, itemId, rate, duration,
+      queue: { ...queue!, items: queue!.items.map(({ itemId, url }) => ({ itemId, url })) },
+      positionSec: positionAt(this.state, now),
+      expiresAt: Date.now() + Math.min(emptyTTL, this.emptyUntil - now) }
+  }
+
+  differsFrom(previous: Room) {
+    return this.state !== previous.state || this.inviteKey !== previous.inviteKey ||
+      this.hostOnly !== previous.hostOnly || this.strict !== previous.strict ||
+      this.emptyUntil !== previous.emptyUntil
+  }
+
+  private controls(): Controls {
+    const active = this.online().filter(m => m.status === 'ready' || m.status === 'buffering')
+    return {
+      seek: active.every(m => m.capabilities.includes('seek') && m.controls?.seek !== false),
+      rates: rates.filter(rate => active.every(m => m.capabilities.includes('rate')
+        ? !m.controls || m.controls.rates.includes(rate) : rate === 1)),
+    }
   }
 
   private roster(): Roster {
     return {
+      controls: this.controls(),
       hostOnly: this.hostOnly, strict: this.strict, waitExpired: this.waitExpired,
       members: Array.from(this.members.values(), m => ({
         id: m.id, name: m.name, status: m.status, host: m === this.host,
@@ -78,13 +128,18 @@ export class Room {
     let member: Member
     if (hello.type === 'RESUME') {
       const seat = [...this.members.values()].find(m => m.resumeKey === hello.resumeKey)
-      if (!seat) return peer.reject('DENIED', true)
+      if (!seat) return peer.reject(this.restoredDigest ? 'REJOIN' : 'DENIED', true)
       seat.peer?.reject('REPLACED', true)
       member = seat
       member.resumeKey = secret()
       member.capabilities = hello.capabilities
     } else {
-      if (hello.type === 'JOIN' && hello.key !== this.inviteKey) return peer.reject('DENIED', true)
+      if (hello.type === 'JOIN') {
+        if (this.restoredDigest && digest(hello.key) === this.restoredDigest) {
+          this.inviteKey = hello.key
+          this.restoredDigest = undefined
+        } else if (hello.key !== this.inviteKey) return peer.reject('DENIED', true)
+      }
       if (this.members.size >= info.capacity) return peer.reject('FULL', true)
       this.serial++
       member = {
@@ -128,8 +183,10 @@ export class Room {
   }
 
   private loadIfReady(now: number) {
-    if (this.state.phase !== 'loading' || !this.host?.duration) return
-    const duration = this.host.duration
+    if (this.state.phase !== 'loading') return
+    const duration = this.host?.duration ?? (this.host?.status === 'blocked'
+      ? this.online().find(m => m.status === 'ready')?.duration : undefined)
+    if (!duration) return
     this.publish(loaded(this.state, duration, now))
     for (const m of this.members.values()) {
       if (m.duration && Math.abs(m.duration - duration) > 0.5) this.mismatch(m)
@@ -196,6 +253,10 @@ export class Room {
       this.remember(member, message.opId)
       return this.manage(member, message.action, now)
     }
+    if (message.type === 'QUEUE_OP' && message.queueRevision !== state.queue!.queueRevision) {
+      peer.send({ type: 'SNAPSHOT', state })
+      return peer.reject('CONFLICT')
+    }
     if (message.mediaId !== state.mediaId || ('round' in message && message.round !== state.round)) {
       return peer.reject('STALE')
     }
@@ -205,6 +266,7 @@ export class Room {
         if (state.duration && Math.abs(message.duration - state.duration) > 0.5) this.mismatch(member)
         else {
           member.duration = message.duration
+          member.controls = message.controls
           member.status = 'ready'
           member.stallSince = undefined
           this.loadIfReady(now)
@@ -212,16 +274,23 @@ export class Room {
       } else if (message.type === 'BLOCKED') {
         member.status = 'blocked'
         member.stallSince = undefined
+        member.duration = undefined
+        this.loadIfReady(now)
       } else if (member.duration && member.status !== 'buffering') {
         member.status = 'buffering'
         member.stallSince = now
       } else return
+      if (this.state.duration && !this.controls().rates.includes(this.state.rate)) {
+        this.publish(advance(this.state, { type: 'RATE', value: 1 }, now))
+      }
       this.evaluateWait(now)
       return this.notify()
     }
-    if (message.type === 'CHANGE') {
-      if (member !== this.host) return peer.reject('FORBIDDEN')
-      this.publish(selectMedia(message.url, now, state))
+    if (message.type === 'CHANGE' || message.type === 'QUEUE_OP') {
+      const action = message.type === 'CHANGE' ? { type: 'REPLACE' as const, url: message.url } : message.action
+      const next = edit(state, action, member.id, member === this.host, now)
+      if (typeof next === 'string') return peer.reject(next)
+      this.publish(next)
     } else {
       const { action } = message
       const capability = action.type === 'SEEK' ? 'seek' : action.type === 'RATE' ? 'rate' : 'play'
@@ -229,14 +298,21 @@ export class Room {
         return peer.reject('FORBIDDEN')
       }
       if (!member.duration || !state.duration) return peer.reject('NOT_READY')
+      const available = this.controls()
+      if ((action.type === 'SEEK' && !available.seek) ||
+        (action.type === 'RATE' && !available.rates.includes(action.value))) return peer.reject('FORBIDDEN')
       this.publish(advance(state, action, now))
     }
     this.remember(member, message.opId)
+    this.refreshRound(state, now)
+  }
+
+  private refreshRound(state: Snapshot, now: number) {
     const newRound = this.state.round !== state.round
     if (newRound) {
       for (const m of this.members.values()) {
         m.stallSince = undefined
-        if (message.type === 'CHANGE') m.duration = undefined
+        if (this.state.mediaId !== state.mediaId) m.duration = undefined
         if (m.peer) m.status = m.duration ? 'ready' : 'loading'
       }
     }
@@ -249,8 +325,14 @@ export class Room {
   }
 
   private finishIfDue(now: number) {
-    if (this.state.phase === 'playing' && positionAt(this.state, now) >= this.state.duration) {
-      this.publish(advance(this.state, null, now))
+    const state = this.state
+    if (state.phase === 'playing' && positionAt(state, now) >= state.duration) {
+      const queue = state.queue!
+      const next = queue.items[queue.items.findIndex(i => i.itemId === state.itemId) + 1]
+      if (queue.autoplay && next) {
+        this.publish(selectItem(state, { ...queue, queueRevision: queue.queueRevision + 1 }, next.itemId, now, true))
+        this.refreshRound(state, now)
+      } else this.publish(advance(state, null, now))
     }
   }
 
@@ -262,7 +344,13 @@ export class Room {
     member.stallSince = member.duration = undefined
     member.expires = now + seatTTL
     if (explicit) this.members.delete(member.id)
-    if (!this.online().length) this.emptyUntil = now + emptyTTL
+    if (!this.online().length) {
+      this.emptyUntil = now + emptyTTL
+      if (this.state.intent === 'play') {
+        this.publish(this.state.duration ? advance(this.state, { type: 'PAUSE' }, now) :
+          { ...this.state, intent: 'pause', revision: this.state.revision + 1 })
+      }
+    }
     this.reconcile(now, successor)
   }
 
