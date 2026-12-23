@@ -1,11 +1,12 @@
 import { z } from 'zod'
 
 import { action, mediaUrl, rates, snapshot } from './timeline.ts'
+import { batch, nickname, plainText } from './messages.ts'
 
 export const version = 2
 export const info = {
   service: 'SyncReel', minVersion: version, maxVersion: version,
-  features: ['mp4', 'seek', 'resume', 'members', 'rate', 'strict', 'queue', 'mediaControls'], capacity: 5, ws: 'ws',
+  features: ['mp4', 'seek', 'resume', 'members', 'rate', 'strict', 'queue', 'mediaControls', 'chat', 'danmaku'], capacity: 5, ws: 'ws',
 }
 
 export function endpoint(value: string) {
@@ -32,6 +33,7 @@ export function socketUrl(server: string, data: unknown) {
   if (minVersion > version || maxVersion < version) throw new Error('服务器协议版本不兼容。')
   if (!features.includes('mp4')) throw new Error('服务器不支持 MP4 房间。')
   if (!features.includes('queue') || !features.includes('mediaControls')) throw new Error('请先将房间服务器升级至 v0.6 或更高版本。')
+  if (!features.includes('chat') || !features.includes('danmaku')) throw new Error('请先将房间服务器升级至 v0.6.2 或更高版本。')
   const url = new URL(ws, endpoint(server))
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   return url.href
@@ -62,11 +64,11 @@ export function parseInvite(text: string): Invitation {
   return { ...result.data, server: endpoint(result.data.server) }
 }
 
-const nickname = z.string().trim().min(1).max(20).regex(/^[^\p{Cc}\p{Cf}]+$/u)
 const hello = {
   version: z.int(), client: z.enum(['web', 'extension']),
   capabilities: z.array(z.enum(['play', 'seek', 'rate'])).max(3),
   name: nickname.optional(),
+  after: z.int().nonnegative().optional(),
 }
 const management = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('RENAME'), name: nickname }),
@@ -74,6 +76,7 @@ const management = z.discriminatedUnion('type', [
     .refine(change => change.hostOnly !== undefined || change.strict !== undefined),
   z.strictObject({ type: z.literal('TRANSFER'), memberId: id }),
   z.strictObject({ type: z.literal('KICK'), memberId: id }),
+  z.strictObject({ type: z.literal('MUTE'), memberId: id, muted: z.boolean() }),
   z.strictObject({ type: z.literal('REVOKE') }),
   z.strictObject({ type: z.literal('CLOSE') }),
   z.strictObject({ type: z.literal('WAIT_MORE') }),
@@ -87,7 +90,7 @@ const controls = z.strictObject({ seek: z.boolean(),
 export type Controls = z.infer<typeof controls>
 const roster = z.object({
   controls,
-  members: z.array(z.object({ id, name: nickname, host: z.boolean(), status })).max(info.capacity),
+  members: z.array(z.object({ id, name: nickname, host: z.boolean(), status, muted: z.boolean() })).max(info.capacity),
   hostOnly: z.boolean(), strict: z.boolean(), waitExpired: z.boolean(),
 })
 export type Roster = z.infer<typeof roster>
@@ -113,6 +116,9 @@ export const clientMessage = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('BUFFERING'), ...report }),
   z.strictObject({ type: z.literal('BLOCKED'), ...report }),
   z.strictObject({ type: z.literal('MANAGE'), sessionId: id, opId: id, action: management }),
+  z.strictObject({ type: z.literal('CHAT'), sessionId: id, opId: id, text: plainText }),
+  z.strictObject({ type: z.literal('DANMAKU'), ...report, opId: id, text: plainText,
+    itemId: id, positionSec: z.number().nonnegative() }),
   z.strictObject({ type: z.literal('ENDED'), ...report }),
   z.strictObject({ type: z.literal('INTENT'), ...operation, action }),
   z.strictObject({ type: z.literal('CHANGE'), ...operation, url: mediaUrl }),
@@ -134,6 +140,8 @@ export const errors = {
   QUEUE_FULL: '队列已满或地址总长度超限，请先删除部分条目。',
   STORAGE: '房间数据保存失败，操作未生效，请稍后重试。',
   REJOIN: '席位已失效，请使用有效邀请重新加入。',
+  MUTED: '你已被房主禁言。',
+  SLOW_DOWN: '发送太快，请稍后再试（5 秒内最多 5 条）。',
 }
 export type ErrorCode = keyof typeof errors
 const count = z.int().positive()
@@ -141,7 +149,8 @@ const serverTimeMs = z.number().nonnegative()
 export const serverMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('WELCOME'), version: z.literal(version), roomId: id,
     memberId: id, host: z.boolean(), resumeKey: key, inviteKey: key.optional(),
-    state: snapshot, serverTimeMs, count, roster, capabilities: hello.capabilities }),
+    state: snapshot, serverTimeMs, count, roster, capabilities: hello.capabilities, history: batch.optional() }),
+  z.object({ type: z.literal('MESSAGE'), sessionId: id, history: batch }),
   z.object({ type: z.literal('SNAPSHOT'), state: snapshot }),
   z.object({ type: z.literal('MEMBERS'), count, roster, inviteKey: key.optional() }),
   z.object({ type: z.literal('PONG'), sequence: z.int().positive(), sessionId: id, serverTimeMs }),

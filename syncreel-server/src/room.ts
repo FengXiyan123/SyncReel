@@ -4,6 +4,7 @@ import {
   type Controls, type Roster, type ServerMessage, type Status,
 } from '@syncreel/shared/protocol'
 import { advance, loaded, positionAt, rates, selectMedia, setWaiting, type Snapshot } from '@syncreel/shared/timeline'
+import { historyLifetime, historyLimit, since, type Entry, type History, type Post } from '@syncreel/shared/messages'
 import { edit, selectItem } from './queue.ts'
 import type { Checkpoint } from './store.ts'
 
@@ -24,6 +25,9 @@ type Member = {
   stallSince?: number
   capabilities: Hello['capabilities']
   seen: Set<string>
+  subscribed: boolean
+  muted: boolean
+  sent: number[]
 }
 
 const secret = () => randomBytes(32).toString('hex')
@@ -41,6 +45,7 @@ export class Room {
   private members = new Map<string, Member>()
   private host?: Member
   private serial = 0
+  private history: History = { cursor: 0, entries: [] }
   private hostOnly = false
   private strict = false
   private waitUntil = Infinity
@@ -56,6 +61,7 @@ export class Room {
     this.state.queue = { items: itemId ? [{ itemId, url }] : [], queueRevision: 0, autoplay: false }
     this.dispose = dispose
     if (saved) {
+      if (saved.history) this.history = saved.history
       this.restoredDigest = saved.inviteDigest
       this.hostOnly = saved.hostOnly
       this.strict = saved.strict
@@ -77,6 +83,7 @@ export class Room {
   checkpoint(now: number): Checkpoint {
     const { queue, itemId, duration, rate } = this.state
     return { id: this.id, inviteDigest: this.restoredDigest ?? digest(this.inviteKey),
+      history: this.history,
       hostOnly: this.hostOnly, strict: this.strict, itemId, rate, duration,
       queue: { ...queue!, items: queue!.items.map(({ itemId, url }) => ({ itemId, url })) },
       positionSec: positionAt(this.state, now),
@@ -86,7 +93,7 @@ export class Room {
   differsFrom(previous: Room) {
     return this.state !== previous.state || this.inviteKey !== previous.inviteKey ||
       this.hostOnly !== previous.hostOnly || this.strict !== previous.strict ||
-      this.emptyUntil !== previous.emptyUntil
+      this.emptyUntil !== previous.emptyUntil || this.history !== previous.history
   }
 
   private controls(): Controls {
@@ -103,13 +110,50 @@ export class Room {
       controls: this.controls(),
       hostOnly: this.hostOnly, strict: this.strict, waitExpired: this.waitExpired,
       members: Array.from(this.members.values(), m => ({
-        id: m.id, name: m.name, status: m.status, host: m === this.host,
+        id: m.id, name: m.name, status: m.status, host: m === this.host, muted: m.muted,
       })),
     }
   }
 
   private online() {
     return [...this.members.values()].filter(m => m.peer)
+  }
+
+  // Immutable history and rate windows keep a failed database draft isolated.
+  private record(content: string | Post) {
+    const seq = this.history.cursor + 1
+    const item: Entry = { id: crypto.randomUUID(), seq, sentAt: Date.now(),
+      ...typeof content === 'string' ? { kind: 'system' as const, text: content } : content }
+    this.history = { cursor: seq, entries: [...this.history.entries, item].slice(-historyLimit) }
+    this.broadcastMessages(seq - 1)
+  }
+
+  private broadcastMessages(after: number) {
+    const history = since(this.history, after)
+    for (const m of this.online()) {
+      if (m.subscribed) m.peer?.send({ type: 'MESSAGE', sessionId: this.state.sessionId, history })
+    }
+  }
+
+  private post(member: Member, message: Extract<ClientMessage, { type: 'CHAT' | 'DANMAKU' }>, now: number) {
+    if (!member.subscribed) return member.peer?.reject('VERSION')
+    if (member.muted) return member.peer?.reject('MUTED')
+    const sent = member.sent.filter(at => now - at < 5000)
+    if (sent.length >= 5) return member.peer?.reject('SLOW_DOWN')
+    const author = { memberId: member.id, name: member.name, text: message.text }
+    if (message.type === 'DANMAKU') {
+      const state = this.state
+      if (message.mediaId !== state.mediaId || message.itemId !== state.itemId || message.round !== state.round) {
+        return member.peer?.reject('STALE')
+      }
+      if (!state.duration || member.status !== 'ready') return member.peer?.reject('NOT_READY')
+      if (message.positionSec > state.duration || Math.abs(message.positionSec - positionAt(state, now)) > 3) {
+        return member.peer?.reject('STALE')
+      }
+      this.record({ ...author, kind: 'danmaku', itemId: message.itemId, positionSec: message.positionSec })
+    } else this.record({ ...author, kind: 'chat' })
+    member.sent = [...sent, now]
+    this.remember(member, message.opId)
   }
 
   private notify(except?: Peer) {
@@ -145,6 +189,7 @@ export class Room {
       member = {
         id: crypto.randomUUID(), name: hello.name ?? `观众 ${this.serial}`, resumeKey: secret(),
         expires: Infinity, seen: new Set(), capabilities: hello.capabilities, status: 'loading',
+        subscribed: false, muted: false, sent: [],
       }
       this.members.set(member.id, member)
     }
@@ -152,13 +197,17 @@ export class Room {
     member.duration = member.stallSince = undefined
     member.status = 'loading'
     this.host ??= member
+    if (member === this.host) member.muted = false
     member.peer = undefined
+    member.subscribed = hello.after !== undefined
+    if (hello.type !== 'RESUME') this.record(`${member.name} 加入了房间`)
     this.evaluateWait(now)
     member.peer = peer
     peer.send({
       type: 'WELCOME', version, roomId: this.id, memberId: member.id,
       host: member === this.host, inviteKey: member === this.host ? this.inviteKey : undefined,
       resumeKey: member.resumeKey, serverTimeMs: now, state: this.state,
+      history: hello.after === undefined ? undefined : since(this.history, hello.after),
       count: this.online().length, roster: this.roster(), capabilities: member.capabilities,
     })
     this.notify(peer)
@@ -208,17 +257,25 @@ export class Room {
         this.strict = action.strict ?? this.strict
         break
       case 'TRANSFER':
+      case 'MUTE':
       case 'KICK': {
         const target = this.members.get(action.memberId)
         if (!target || target === member) return member.peer?.reject('TARGET')
         if (action.type === 'TRANSFER') {
           if (!target.peer) return member.peer?.reject('TARGET')
           this.host = target
+          target.muted = false
+          this.record(`${target.name} 成为房主`)
           this.loadIfReady(now)
+        } else if (action.type === 'MUTE') {
+          if (target.muted === action.muted) return
+          target.muted = action.muted
+          this.record(`${target.name} ${action.muted ? '已被禁言' : '已解除禁言'}`)
         } else {
           this.members.delete(target.id)
           target.peer?.reject('REMOVED', true)
           this.inviteKey = secret()
+          this.record(`${target.name} 已被移出房间`)
         }
         break
       }
@@ -249,6 +306,7 @@ export class Room {
       return peer.send({ type: 'PONG', sessionId: state.sessionId, sequence: message.sequence, serverTimeMs: now })
     }
     if ('opId' in message && member.seen.has(message.opId)) return
+    if (message.type === 'CHAT' || message.type === 'DANMAKU') return this.post(member, message, now)
     if (message.type === 'MANAGE') {
       this.remember(member, message.opId)
       return this.manage(member, message.action, now)
@@ -343,7 +401,10 @@ export class Room {
     member.status = 'offline'
     member.stallSince = member.duration = undefined
     member.expires = now + seatTTL
-    if (explicit) this.members.delete(member.id)
+    if (explicit) {
+      this.members.delete(member.id)
+      this.record(`${member.name} 离开了房间`)
+    }
     if (!this.online().length) {
       this.emptyUntil = now + emptyTTL
       if (this.state.intent === 'play') {
@@ -358,6 +419,10 @@ export class Room {
     if (!this.host || !this.members.has(this.host.id)) {
       const requested = successor && this.members.get(successor)
       this.host = requested && requested.peer ? requested : this.online()[0]
+      if (this.host) {
+        this.host.muted = false
+        this.record(`${this.host.name} 成为房主`)
+      }
       this.loadIfReady(now)
     }
     this.evaluateWait(now)
@@ -366,11 +431,17 @@ export class Room {
 
   tick(now: number) {
     if (now >= this.emptyUntil) return this.dispose()
+    const cutoff = Date.now() - historyLifetime
+    if (this.history.entries.some(item => item.sentAt <= cutoff)) {
+      this.history = { ...this.history, entries: this.history.entries.filter(item => item.sentAt > cutoff) }
+      this.broadcastMessages(this.history.cursor)
+    }
     this.finishIfDue(now)
     let changed = false
     for (const m of this.members.values()) {
       if (m.expires <= now) {
         this.members.delete(m.id)
+        this.record(`${m.name} 离开了房间`)
         changed = true
       }
     }

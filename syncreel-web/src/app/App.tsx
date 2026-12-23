@@ -6,6 +6,8 @@ import {
   ShieldCheckIcon,
 } from '@phosphor-icons/react'
 import { Session } from '@syncreel/shared/client'
+import { defaults as displayDefaults } from '@syncreel/shared/danmaku'
+import { ChatPanel } from './ChatPanel'
 import { inviteUrl, parseInvite, version, type Hello, type Invitation } from '@syncreel/shared/protocol'
 import { Playback } from './Playback'
 import { SourceForm } from './SourceForm'
@@ -68,7 +70,8 @@ function Home({ open }: { open: (entry: Route) => void }) {
           <li>粘贴所有人都能访问的 HTTPS 视频直链、HLS / DASH 点播清单或允许嵌入的 YouTube 链接。其他网页请换用直链。</li>
           <li>选择信任的服务器并创建房间，复制邀请链接发给朋友。持有链接的人可加入并获取视频地址。</li>
           <li>朋友打开链接后即可同步控制。若浏览器阻止播放，点「进入观影」即可跟上进度。音量和全屏只影响自己。</li>
-          <li>服务方能看到视频地址与房间操作。断线自动重连，席位保留 60 秒。房主返回首页会自动交接，也可先指定新房主。</li>
+          <li>在聊天室选择聊天或弹幕。服务方及之后加入的成员能看到共享地址、发言和昵称。房间最多保留 100 条记录，最长 24 小时。</li>
+          <li>断线自动重连，席位保留 60 秒。房主返回首页会自动交接，也可先指定新房主。</li>
         </ol>
       </Modal>}
     </div>
@@ -103,6 +106,7 @@ function CopyInvite({ url }: { url: string }) {
 function Theater({ session, server }: { session: Session; server?: string }) {
   const { state, count, welcome, error, notice, reconnecting } = useSyncExternalStore(session.subscribe, session.getView)
   const [replace, setReplace] = useState<Snapshot>()
+  const [preferences, change] = useState(displayDefaults)
   const inviteKey = welcome?.inviteKey
   const resumeKey = welcome?.resumeKey
   const roomId = welcome?.roomId
@@ -129,7 +133,7 @@ function Theater({ session, server }: { session: Session; server?: string }) {
     <div className={welcome ? 'cinema' : undefined}>
       <div className="min-w-0">
         {state.url ? <Playback key={state.mediaId} session={session} state={state} canControl={canControl}
-          offline={reconnecting} /> :
+          offline={reconnecting} preferences={preferences} /> :
           <section className="player grid min-h-48 place-items-center text-slate-300">待选片 · 添加视频后由房主选择播放</section>}
         {notice && <p role="alert">{notice}</p>}
         {server && <p role="status" className="flex flex-wrap items-center gap-2 text-sm text-slate-300">
@@ -141,7 +145,11 @@ function Theater({ session, server }: { session: Session; server?: string }) {
         </p>}
         {welcome && state.queue && <QueuePanel state={state} session={session} welcome={welcome} disabled={reconnecting} />}
       </div>
-      {welcome && <RoomPanel session={session} welcome={welcome} disabled={reconnecting} />}
+      {welcome && <div className="min-w-0">
+        <ChatPanel session={session} state={state} welcome={welcome} offline={reconnecting}
+          entries={session.getView().history.entries} preferences={preferences} change={change} />
+        <RoomPanel session={session} welcome={welcome} disabled={reconnecting} />
+      </div>}
     </div>
     {replace && session.host && !reconnecting && <Modal title="更换视频" close={() => setReplace(undefined)}>
       <SourceForm mode={session.solo ? 'solo' : 'room'} onSubmit={url => { session.change(url, replace); setReplace(undefined) }} />
@@ -236,7 +244,7 @@ export default function App() {
   if (entry.mode === 'confirm') {
     const { server, roomId, key } = entry.invite
     return <div className="home"><Modal title="确认加入房间" close={exit}>
-      <p>请确认你信任以下服务器。服务方可以看到视频地址和房间操作。</p>
+      <p>请确认你信任以下服务器。服务方可以看到共享视频地址和房间操作，房间发言及昵称最多保留 100 条、最长 24 小时。</p>
       <p className="my-5 break-all rounded-lg bg-black/30 p-4 text-orange-200">{server}</p>
       <div className="flex gap-3">
         <button className="secondary flex-1" onClick={exit}>取消</button>

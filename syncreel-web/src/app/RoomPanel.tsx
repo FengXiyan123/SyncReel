@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { CrownSimpleIcon, PencilSimpleIcon, UserMinusIcon } from '@phosphor-icons/react'
 import type { Session } from '@syncreel/shared/client'
+import { nickname } from '@syncreel/shared/messages'
 import type { Management, Status, Welcome } from '@syncreel/shared/protocol'
 import { Modal } from './Modal'
 
@@ -17,7 +18,7 @@ export function RoomPanel({ session, welcome, disabled }: Props) {
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState('')
   const [decision, confirm] = useState<Decision>()
-  const valid = name.trim() && !/[\p{Cc}\p{Cf}]/u.test(name)
+  const valid = nickname.safeParse(name).success
   return <aside className="room-panel">
     <div className="flex items-center justify-between">
       <h2 className="font-semibold">房间成员</h2>
@@ -36,10 +37,14 @@ export function RoomPanel({ session, welcome, disabled }: Props) {
             {m.host && <span className="shrink-0 text-orange-300">房主</span>}
           </div>
           <div className={`text-xs ${m.status === 'ready' ? 'text-emerald-300' : 'text-slate-400'}`}>
-            {labels[m.status]}
+            {labels[m.status]}{m.muted && ' · 已禁言'}
           </div>
         </div>
         {host && m.id !== memberId && <>
+          <button className="quiet shrink-0" aria-label={`${m.muted ? '解除禁言' : '禁言'}${m.name}`}
+            disabled={disabled} onClick={() => session.manage({ type: 'MUTE', memberId: m.id, muted: !m.muted })}>
+            {m.muted ? '解禁' : '禁言'}
+          </button>
           <button className="icon" title="转交房主" aria-label={`转交给${m.name}`}
             disabled={disabled || m.status === 'offline'} onClick={() => confirm({
               verb: '转交', detail: `将房主转交给「${m.name}」后，你会作为普通成员继续观影。`,

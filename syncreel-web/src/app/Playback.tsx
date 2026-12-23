@@ -2,14 +2,15 @@ import { useState } from 'react'
 import { FilmSlateIcon } from '@phosphor-icons/react'
 import type { Session } from '@syncreel/shared/client'
 import type { Snapshot } from '@syncreel/shared/timeline'
+import type { Preferences } from '@syncreel/shared/danmaku'
 import { Player } from '../player/Player'
 import { Modal } from './Modal'
 import { SourceForm } from './SourceForm'
 
-type Props = { session: Session; state: Snapshot; canControl: boolean; offline: boolean }
+type Props = { session: Session; state: Snapshot; canControl: boolean; offline: boolean; preferences: Preferences }
 
 // Mounted per mediaId. Never put a private source in a room snapshot or queue action.
-export function Playback({ session, state, canControl, offline }: Props) {
+export function Playback({ session, state, canControl, offline, preferences }: Props) {
   const [localSource, setLocalSource] = useState<string>()
   const [editing, setEditing] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -24,6 +25,7 @@ export function Playback({ session, state, canControl, offline }: Props) {
 
   return <>
     <Player key={attempt} session={session} state={state} localSource={localSource}
+      preferences={preferences}
       canControl={canControl} offline={offline} retry={() => setAttempt(n => n + 1)} />
     {(!session.host || localSource) && <div className="mb-2 flex flex-wrap items-center gap-x-4">
       {!session.host && <button className="example" disabled={offline} onClick={() => setEditing(true)}>

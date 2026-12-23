@@ -2,7 +2,7 @@ import { once } from 'node:events'
 import { afterEach, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
 import { Session } from '@syncreel/shared/client'
-import { info, serverMessage, type ServerMessage } from '@syncreel/shared/protocol'
+import { info, serverMessage, type Hello, type ServerMessage } from '@syncreel/shared/protocol'
 import { createService, createOutbox } from '../src/service.ts'
 import type { Store, Checkpoint } from '../src/store.ts'
 
@@ -271,6 +271,77 @@ it('does not grant control to an early guest with a mismatched duration', async 
   expect((await b.read('REJECT')).code).toBe('NOT_READY')
   b.send({ type: 'INTENT', sessionId, mediaId, opId: crypto.randomUUID(), action: { type: 'PAUSE' } })
   expect((await b.read('REJECT')).code).toBe('NOT_READY')
+})
+
+it('orders five concurrent chat bursts without losing pause and seek or changing playback revisions', async () => {
+  const server = await start()
+  const open = (hello: Hello) => {
+    const client = new Session({ server, hello, open: url => new WebSocket(url, { origin }) as unknown as globalThis.WebSocket })
+    cleanup.push(() => client.leave())
+    return client
+  }
+  const options = { client: 'extension', version: 2, capabilities: ['play', 'seek'] } satisfies Omit<Hello, 'type'>
+  const host = open({ ...options, type: 'CREATE', url: create.url })
+  await expect.poll(() => host.getView().welcome?.host).toBe(true)
+  const { roomId, inviteKey, state } = host.getView().welcome!
+  const group = [host, ...Array.from({ length: 4 }, () => open({ ...options, type: 'JOIN', roomId, key: inviteKey! }))]
+  await expect.poll(() => group.every(c => c.getView().count === 5)).toBe(true)
+  for (const client of group) client.ready(state.mediaId, 480)
+  await expect.poll(() => host.getView().welcome!.roster.members.every(m => m.status === 'ready')).toBe(true)
+  const before = host.getView().state!.revision
+  for (const client of group) client.post('画面', true)
+  await expect.poll(() => group.every(c => c.getView().history.cursor === 10)).toBe(true)
+  for (let i = 0; i < 4; i++) {
+    for (const client of group) client.post(`消息 ${i}`, false)
+    if (i === 0) host.control({ type: 'PAUSE' })
+    if (i === 2) host.control({ type: 'SEEK', value: 42 })
+  }
+  await expect.poll(() => group.every(c => c.getView().history.cursor === 30 &&
+    c.getView().state?.positionSec === 42)).toBe(true)
+  for (const client of group) {
+    expect(client.getView().state).toMatchObject({ phase: 'paused', revision: before + 2 })
+    expect(client.getView().history).toEqual(host.getView().history)
+  }
+})
+
+it('commits before delivering chat, then fills just the gap on a shared client reconnect', async () => {
+  const save = vi.fn<Store['save']>().mockResolvedValue(undefined)
+  const remove = vi.fn<Store['remove']>().mockResolvedValue(undefined)
+  const server = await start({ store: { save, remove, healthy: async () => true } })
+  const host = await connect(server)
+  host.send({ ...create, after: 0 })
+  const { roomId, inviteKey, state } = await host.read('WELCOME')
+  const cursors: number[] = []
+  const client = new Session({ server, hello: {
+    type: 'JOIN', roomId, key: inviteKey!, client: 'extension', capabilities: ['play'], version: 2,
+  }, open: url => {
+    const ws = new WebSocket(url, { origin })
+    ws.on('message', data => {
+      const message = serverMessage.parse(JSON.parse(data.toString()))
+      if (message.type === 'WELCOME') cursors.push(message.history!.entries.length)
+    })
+    return ws as unknown as globalThis.WebSocket
+  } })
+  cleanup.push(() => client.leave())
+  await expect.poll(() => client.getView().history.cursor).toBe(2)
+  await host.read('MESSAGE')
+  const post = { type: 'CHAT', opId: crypto.randomUUID(), text: '先保存', sessionId: state.sessionId }
+  save.mockRejectedValueOnce(new Error('failed write'))
+  host.send(post)
+  expect((await host.read('REJECT')).code).toBe('STORAGE')
+  host.send(post)
+  expect((await host.read('MESSAGE')).history.cursor).toBe(3)
+  await expect.poll(() => client.getView().history.cursor).toBe(3)
+  client.offline()
+  expect(client.post('离线不重放', false)).toBe(false)
+  host.send({ ...post, opId: crypto.randomUUID(), text: '掉线期间' })
+  await host.read('MESSAGE')
+  await expect.poll(() => client.getView().history.cursor, { timeout: 4000 }).toBe(4)
+  expect(cursors).toEqual([2, 1])
+  expect(client.getView().history.entries.slice(2).map(m => m.text)).toEqual(['先保存', '掉线期间'])
+  host.send({ type: 'MANAGE', opId: crypto.randomUUID(), sessionId: state.sessionId, action: { type: 'CLOSE' } })
+  expect((await host.read('REJECT')).code).toBe('CLOSED')
+  expect(remove).toHaveBeenCalledWith(roomId)
 })
 
 it('runs the shared client without a DOM, follows snapshots and detects service loss', async () => {

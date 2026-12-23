@@ -1,9 +1,11 @@
 {
   "name": "@syncreel/shared",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "private": true,
   "type": "module",
   "exports": {
+    "./messages": "./src/messages.ts",
+    "./danmaku": "./src/danmaku.ts",
     "./protocol": "./src/protocol.ts",
     "./timeline": "./src/timeline.ts",
     "./client": "./src/client.ts"

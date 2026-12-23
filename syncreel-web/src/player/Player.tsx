@@ -5,16 +5,12 @@ import {
 import type { Session } from '@syncreel/shared/client'
 import { rates, youtubeId, type Snapshot } from '@syncreel/shared/timeline'
 import type { Controls } from '@syncreel/shared/protocol'
+import type { Preferences } from '@syncreel/shared/danmaku'
+import { Danmaku } from './Danmaku'
 import { loadingFailed, unsupported, type Adapter, type TrackMenu } from './adapter'
 import { native } from './native'
 import { youtube } from './youtube'
-
-function time(value: number) {
-  const seconds = Math.floor(value)
-  const parts = [Math.floor(seconds / 60) % 60, seconds % 60]
-  if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600))
-  return parts.map(n => String(n).padStart(2, '0')).join(':')
-}
+import { time } from './time'
 
 function SeekBar({ duration, current, seek, disabled }: {
   duration: number; current: number; disabled: boolean; seek: (position: number) => void
@@ -51,9 +47,10 @@ type Props = {
   canControl: boolean
   offline: boolean
   retry: () => void
+  preferences: Preferences
 }
 
-export function Player({ session, state, localSource, canControl, offline, retry }: Props) {
+export function Player({ session, state, localSource, canControl, offline, retry, preferences }: Props) {
   const ref = useRef<HTMLVideoElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const adapter = useRef<Adapter | null>(null)
@@ -218,6 +215,9 @@ export function Player({ session, state, localSource, canControl, offline, retry
     <div className="screen">
       {embed ? <div className="embed" ref={container} /> :
         <video ref={ref} playsInline preload="auto" onClick={e => e.currentTarget.closest('section')?.focus()} />}
+      {!session.solo && !embed && !pending && !blocked && !failure &&
+        <Danmaku key={state.round} state={state} video={ref} entries={session.getView().history.entries}
+          preferences={preferences} />}
       {playing && blocked && !failure && !sourceIssue
         ? <button className="primary overlay" onClick={enter}><PlayIcon weight="fill" />进入观影</button>
         : problem && <p role={failure || mismatch ? 'alert' : 'status'} className="overlay">{problem}</p>}

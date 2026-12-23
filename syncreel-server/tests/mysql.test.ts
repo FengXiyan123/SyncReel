@@ -1,7 +1,7 @@
 import { createConnection } from 'mysql2/promise'
 import { it, expect } from 'vitest'
 import { openStore } from '../src/store.ts'
-import { Room } from '../src/room.ts'
+import { Room, type Peer } from '../src/room.ts'
 
 // Explicit opt-in: a disposable socket-only server. Never use the application's database.
 it.skipIf(!process.env.TEST_MYSQL_SOCKET)('migrates MySQL twice, persists, rolls back and expires rooms', async () => {
@@ -16,9 +16,18 @@ it.skipIf(!process.env.TEST_MYSQL_SOCKET)('migrates MySQL twice, persists, rolls
     await root.query(`CREATE USER '${name}'@'localhost' IDENTIFIED BY ?`, [password])
     await root.query(`GRANT ALL ON ${name}.* TO '${name}'@'localhost'`)
     const db = await openStore(env)
-    const value = new Room('https://video.test/测试.mp4', 0, () => {}).checkpoint(1)
+    const room = new Room('https://video.test/测试.mp4', 0, () => {})
+    let sessionId = ''
+    const peer: Peer = {
+      send(message) { if (message.type === 'WELCOME') sessionId = message.state.sessionId },
+      reject() { throw new Error('unexpected rejection') },
+    }
+    room.enter(peer, { type: 'CREATE', client: 'web', version: 2, capabilities: ['play', 'rate'], after: 0 }, 0)
+    // Use actual room posts to exercise utf8mb4, nested JSON and history ordering.
+    room.handle(peer, { type: 'CHAT', sessionId, text: '开始啦 🎬', opId: crypto.randomUUID() }, 1)
+    const value = room.checkpoint(1)
     try {
-      await db.store.save(value)
+      await db.store.save({ ...value, history: undefined })
       await db.store.save({ ...value, duration: 120, positionSec: 60 })
       await root.query(`CREATE TRIGGER ${name}.fail_write BEFORE UPDATE ON ${name}.syncreel_rooms
         FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test failure'`)

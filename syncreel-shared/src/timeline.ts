@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { history } from './messages.ts'
 
 export class Clock {
   private samples: { rtt: number; offset: number }[] = []
@@ -50,6 +51,7 @@ const seconds = z.number().nonnegative()
 export const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const
 const rate = z.literal(rates)
 export const checkpoint = z.strictObject({
+  history: history.optional(),
   id: z.uuid(), inviteDigest: z.string().regex(/^[a-f0-9]{64}$/),
   hostOnly: z.boolean(), strict: z.boolean(), queue, itemId: z.uuid().nullable(),
   duration: seconds, positionSec: seconds, rate, expiresAt: z.int().positive(),

@@ -3,6 +3,7 @@ import {
   type Controls, type Management, type QueueAction, type Welcome,
 } from './protocol.ts'
 import { advance, Clock, isNewer, loaded, positionAt, selectMedia, type Action, type Snapshot } from './timeline.ts'
+import { plainText, receive, type History } from './messages.ts'
 
 type Online = { server: string; hello: Hello; open?: (url: string) => WebSocket }
 type View = {
@@ -12,6 +13,7 @@ type View = {
   reconnecting: boolean
   error?: string
   notice?: string
+  history: History
 }
 const retryDelays = [500, 1000, 2000, 4000, 8000, 10000, 10000, 10000]
 const unavailable = '无法连接房间服务，请检查地址、证书和服务器允许的网页来源。'
@@ -45,7 +47,7 @@ export async function testServer(server: string, cancel: AbortSignal) {
 }
 
 export class Session {
-  private view: View = { count: 1, reconnecting: false }
+  private view: View = { count: 1, reconnecting: false, history: { cursor: 0, entries: [] } }
   private listeners = new Set<() => void>()
   private closed = false
   private online?: Online
@@ -145,7 +147,7 @@ export class Session {
     socket.onopen = () => {
       if (signal.aborted) return
       this.sentAt = performance.now()
-      socket.send(JSON.stringify(hello))
+      socket.send(JSON.stringify({ ...hello, after: this.view.history.cursor }))
     }
     socket.onclose = () => {
       if (!signal.aborted) this.interrupted(unavailable)
@@ -172,13 +174,19 @@ export class Session {
         this.clock = new Clock()
         this.clock.sample(this.sentAt, now, message.serverTimeMs)
         this.lastPong = now
-        this.update({ welcome: message, state: message.state, count: message.count, reconnecting: false, notice: undefined })
+        if (!message.history) return this.fail(errors.VERSION)
+        if (!message.roster.members.some(m => m.id === message.memberId)) return this.fail(errors.INVALID)
+        this.update({ welcome: { ...message, history: undefined }, state: message.state,
+          history: receive(this.view.history, message.history), count: message.count, reconnecting: false, notice: undefined })
         this.ping()
         this.timer = setInterval(() => {
           if (performance.now() - this.lastPong > 25000) return this.interrupted('心跳中断')
           this.ping()
         }, 5000)
       } else if (joined && state) {
+        if (message.type === 'MESSAGE' && message.sessionId === state.sessionId) {
+          this.update({ history: receive(this.view.history, message.history) })
+        }
         if (message.type === 'MEMBERS') {
           const current = this.view.welcome!
           const self = message.roster.members.find(m => m.id === current.memberId)
@@ -229,6 +237,20 @@ export class Session {
   manage(action: Management) {
     const { state } = this.view
     if (state) this.send({ type: 'MANAGE', action, sessionId: state.sessionId, opId: crypto.randomUUID() })
+  }
+
+  post(text: string, danmaku: boolean) {
+    const { state, welcome, reconnecting } = this.view
+    const parsed = plainText.safeParse(text)
+    if (!state || !welcome || reconnecting || this.closed || this.socket?.readyState !== 1 || !parsed.success) return false
+    const base = { sessionId: state.sessionId, opId: crypto.randomUUID(), text: parsed.data }
+    if (danmaku) {
+      if (!state.itemId || !state.duration) return false
+      this.send({ ...base, type: 'DANMAKU', itemId: state.itemId, mediaId: state.mediaId,
+        round: state.round, positionSec: this.position(state) })
+    } else this.send({ ...base, type: 'CHAT' })
+    this.update({ notice: undefined })
+    return true
   }
 
   ended(mediaId: string) {

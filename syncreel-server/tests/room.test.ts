@@ -3,7 +3,7 @@ import type { ClientMessage, Hello, Management, QueueAction, ServerMessage } fro
 import { Room, type Peer } from '../src/room.ts'
 
 const url = 'https://video.test/test.mp4'
-const hello = { version: 2, client: 'web', capabilities: ['play', 'seek', 'rate'] } satisfies Omit<Hello, 'type'>
+const hello = { version: 2, client: 'web', capabilities: ['play', 'seek', 'rate'], after: 0 } satisfies Omit<Hello, 'type'>
 
 function peer() {
   const frames: ServerMessage[] = []
@@ -39,6 +39,66 @@ function setup() {
   send(b, ready, 3)
   return { room, dispose, a, b, send, manage, join, report, ready }
 }
+
+it('allows blocked players to chat; checks mute, time, media, round, and per-seat rate independently of control', () => {
+  const { a, b, manage, send, report, ready } = setup()
+  const { memberId } = b.last('WELCOME')
+  const state = a.last('SNAPSHOT').state
+  const post = { type: 'CHAT', sessionId: state.sessionId, text: '在吗', opId: crypto.randomUUID() } as const
+  const cue = { ...report, type: 'DANMAKU', itemId: state.itemId!, positionSec: 0, text: '开场', opId: crypto.randomUUID() } as const
+  manage(a, { type: 'POLICY', hostOnly: true })
+  send(b, { ...report, type: 'BLOCKED' }, 11)
+  send(b, post, 12)
+  const entry = a.last('MESSAGE').history
+  expect(entry.entries).toMatchObject([{ kind: 'chat', name: '乙', memberId, text: '在吗' }])
+  send(b, post, 13)
+  expect(a.last('MESSAGE').history.cursor).toBe(entry.cursor)
+  send(b, cue, 14)
+  expect(b.last('REJECT').code).toBe('NOT_READY')
+  send(b, ready, 15)
+  for (const invalid of [{ mediaId: crypto.randomUUID() }, { round: 2 }, { itemId: crypto.randomUUID() },
+    { positionSec: 20 }, { positionSec: 481 }]) {
+    send(b, { ...cue, ...invalid }, 16)
+    expect(b.frames.at(-1)).toMatchObject({ code: 'STALE' })
+  }
+  manage(b, { type: 'MUTE', memberId: a.last('WELCOME').memberId, muted: true })
+  expect(b.last('REJECT').code).toBe('FORBIDDEN')
+  manage(a, { type: 'MUTE', memberId, muted: true })
+  for (const message of [cue, { ...post, opId: crypto.randomUUID() }]) {
+    send(b, message, 17)
+    expect(b.frames.at(-1)).toMatchObject({ code: 'MUTED' })
+  }
+  manage(a, { type: 'MUTE', memberId, muted: false })
+  send(b, cue, 18)
+  expect(a.last('MESSAGE').history.entries).toMatchObject([{ kind: 'danmaku', itemId: state.itemId }])
+  for (let i = 0; i < 4; i++) send(b, { ...post, opId: crypto.randomUUID() }, 19)
+  expect(b.last('REJECT').code).toBe('SLOW_DOWN')
+  expect(a.last('SNAPSHOT').state.revision).toBe(state.revision)
+  send(a, { type: 'INTENT', sessionId: state.sessionId, mediaId: state.mediaId,
+    action: { type: 'PAUSE' }, opId: crypto.randomUUID() }, 20)
+  expect(b.last('SNAPSHOT').state.phase).toBe('paused')
+  send(b, { ...post, opId: crypto.randomUUID() }, 5020)
+  expect(b.frames.at(-1)?.type).toBe('MESSAGE')
+})
+
+it('bounds retained history, persists the cursor, and prunes expired text on idle ticks', () => {
+  const { room, a, b, report, send, join } = setup()
+  for (let i = 0; i < 105; i++) send(b, { type: 'CHAT', sessionId: report.sessionId,
+    opId: crypto.randomUUID(), text: `消息${i}` }, 1000 * (i + 1))
+  const saved = room.checkpoint(105000)
+  expect(saved.history?.entries).toHaveLength(100)
+  expect(saved.history?.entries[0].text).toBe('消息5')
+  const restored = new Room('', 0, () => {}, saved)
+  const fresh = peer()
+  restored.enter(fresh.socket, join, 1)
+  expect(fresh.last('WELCOME').history?.entries.at(-2)).toMatchObject({ text: '消息104' })
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 86_400_001)
+  try {
+    room.tick(106000)
+    expect(room.checkpoint(106000).history?.entries).toHaveLength(0)
+    expect(a.last('MESSAGE').history.first).toBe(saved.history!.cursor + 1)
+  } finally { clock.mockRestore() }
+})
 
 it('serializes conflicting edits by ID, requires confirmation and keeps duplicate URLs distinct', () => {
   const { a, b, report, send } = setup()
