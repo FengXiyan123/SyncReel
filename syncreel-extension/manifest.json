@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "SyncReel",
+  "description": "选择自己的房间服务器，与网页或扩展成员一起观看当前标签页的 HTML5 视频。",
+  "version": "0.7.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAq4oFvS53zJYVu8yXzziUe/G7I5+ADlheFpGnAcszz127jBfblTJCdUvr4NfqnXhC87lsRSif62qvsDW4IcOWBjcEAZlmVcznKiGaAoVBrCzvZJ+l2D8rc5Iyh7GCrT68L13G8VjhGlh5S95iYMu9/Ujrp4Lob5TkpE7Z3wGs7g/IPVs1gSdAGLVrs0Lbl3iZe+LStWOCcsb+XfcW+426/zcALAiP+TLKjECWIh3u6rHV5RvUm8CZ/lUTqLhNb6SvYHnNu3SqZjuG8xWQtXsYQRlGYe5DJxGDwYN12l9IXqBDK3lBNf1ohNAcBEx4FrXut3r4mR9+VmQUNLYb8o8KRQIDAQAB",
+  "action": { "default_title": "打开 SyncReel · 选择当前标签页" },
+  "background": { "service_worker": "worker.js", "type": "module" },
+  "permissions": ["activeTab", "scripting", "storage"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*", "http://[::1]/*"]
+}

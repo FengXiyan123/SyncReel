@@ -3,7 +3,7 @@ import {
   ArrowsOutIcon, PauseIcon, PlayIcon, SpeakerHighIcon, SpeakerSlashIcon,
 } from '@phosphor-icons/react'
 import type { Session } from '@syncreel/shared/client'
-import { rates, youtubeId, type Snapshot } from '@syncreel/shared/timeline'
+import { alignment, rates, youtubeId, type Snapshot } from '@syncreel/shared/timeline'
 import type { Controls } from '@syncreel/shared/protocol'
 import type { Preferences } from '@syncreel/shared/danmaku'
 import { Danmaku } from './Danmaku'
@@ -153,14 +153,9 @@ export function Player({ session, state, localSource, canControl, offline, retry
       const info = player.inspect()
       if (!immediate && info.busy) return
       const target = Math.min(duration, session.position(state))
-      const drift = target - info.current
-      if (info.seek && Math.abs(drift) > (immediate ? 0.05 : 0.8)) {
-        player.seek(target)
-        player.setRate(state.rate)
-      } else {
-        const correction = !embed && playing && Math.abs(drift) > 0.1 ? Math.sign(drift) * 0.04 : 0
-        player.setRate(state.rate * (1 + correction))
-      }
+      const next = alignment(target - info.current, state.rate, immediate, info.seek, !embed && playing)
+      if (next.seek) player.seek(target)
+      player.setRate(next.rate)
     }
     if (!playing) player.pause()
     align(true)

@@ -91,6 +91,14 @@ export function positionAt(s: Snapshot, serverNow: number) {
   return Math.min(s.duration, s.positionSec + elapsed * s.rate)
 }
 
+// A direct room operation and a periodic drift check use different thresholds.
+// Rate correction is local only; never publish the temporary speed as an intent.
+export function alignment(drift: number, rate: number, immediate: boolean, canSeek: boolean, correctSpeed: boolean) {
+  const seek = canSeek && Math.abs(drift) > (immediate ? 0.05 : 0.8)
+  const correction = !seek && correctSpeed && Math.abs(drift) > 0.1 ? Math.sign(drift) * 0.04 : 0
+  return { seek, rate: rate * (1 + correction) }
+}
+
 export function isNewer(current: Snapshot, next: Snapshot) {
   return next.sessionId === current.sessionId && next.revision > current.revision
 }

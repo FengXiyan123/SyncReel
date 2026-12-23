@@ -2,7 +2,7 @@
 
 SyncReel 是一个可以自托管的同步观影网站。一个人可以直接看视频，和朋友一起看时，2～5 人通过同一台服务器同步播放、聊天和发弹幕。每台设备直接从视频源加载影片，服务器不存储、转发或转码视频。
 
-**当前版本：v0.6.2** · [部署指南](deploy/README.md) · [从旧版升级](deploy/README.md#升级与回退) · [生成部署包](deploy/README.md#生成部署包)
+**当前版本：v0.7.0** · [桌面扩展](syncreel-extension/README.md) · [部署指南](deploy/README.md) · [从旧版升级](deploy/README.md#升级与回退) · [生成部署包](deploy/README.md#生成部署包)
 
 ## 一起看视频
 
@@ -11,6 +11,12 @@ SyncReel 是一个可以自托管的同步观影网站。一个人可以直接�
 3. 复制邀请链接发给朋友。对方核对服务器地址后确认加入。若浏览器阻止自动播放，点击「进入观影」即可跟上当前进度。
 
 邀请链接包含入房凭据和服务器地址，房间成员和服务运营者能看到共享视频地址。请只向受邀者发送链接，勿将其贴入公开问题或日志。
+
+## 使用桌面扩展
+
+网页和扩展可以互相建房、邀请，也可以只用扩展一起看。先按[安装和服务器配置](deploy/README.md#桌面扩展)加载扩展并放行来源。在自己的视频页点击工具栏图标，选择服务器或粘贴邀请。进入房间后点击「连接当前播放器」，按顺序、尺寸和时长选择视频，手动确认同版。面板可控制进度、倍速、成员、队列、聊天和弹幕。关闭面板仍保持连接，退出房间才结束会话。
+
+首版支持桌面 Chromium 浏览器顶层页面中可访问的原生 HTML5 点播视频。网站自绘控件、跨域 iframe、广告和专用站点适配留待后续验证。切集、换页或后台重启后重新选择播放器。请勿在同一设备上同时用网页和扩展控制同一房间。见[使用说明和权限边界](syncreel-extension/README.md)。
 
 ## 选择片源
 
@@ -40,7 +46,7 @@ SyncReel 是一个可以自托管的同步观影网站。一个人可以直接�
 
 手动换片默认暂停。删除当前项需要确认，有下一条就切过去，否则回到待选片。播放失败可以本机重试，房主也可跳到下一条或更换视频。并发修改发生冲突时，核对最新队列再操作。
 
-部署版使用 MySQL 保存房间、队列、进度和近期消息，空房 30 分钟后清理。重启后使用有效邀请重新加入，首位加入者成为房主，进度暂停恢复。可安装的浏览器扩展仍在规划中。
+部署版使用 MySQL 保存房间、队列、进度和近期消息，空房 30 分钟后清理。重启后使用有效邀请重新加入，首位加入者成为房主，进度暂停恢复。
 
 ### 聊天与弹幕
 
@@ -68,6 +74,12 @@ npm run dev
 
 打开 `http://localhost:5173`。开发环境默认连接 `http://127.0.0.1:8787/`。用另一个浏览器或隐私窗口打开邀请即可进行本机双端测试。若开发端口已被占用，先确认网页来源与后端允许的 `WEB_ORIGINS` 一致。
 
+本机混合调试时，改用以下命令启动服务。扩展中手动选择 `http://127.0.0.1:8787/`，网页用 `http://localhost:5173`。使用不同的浏览器配置测试两个独立扩展端。
+
+```sh
+WEB_ORIGINS=http://localhost:5173,chrome-extension://fgmmapdjghhfaklmkohogiacbidahfdh npm run server
+```
+
 ## 部署
 
 | 场景 | 入口 |
@@ -82,7 +94,9 @@ npm run dev
 
 | 命令 | 用途 |
 | --- | --- |
-| `npm run check` | ESLint、Vitest、TypeScript 检查及生产构建，输出到 `syncreel-web/dist/` |
+| `npm run check` | ESLint、Vitest、TypeScript 检查及生产构建，输出到 `syncreel-web/dist/` 和 `syncreel-extension/dist/` |
+| `npm run build:extension` | 单独构建可直接加载的 Manifest V3 扩展 |
+| `npm run test:extension` | 先运行 `npm run check` 和 `npx playwright install chromium --no-shell`；在两个回环服务上测试网页与扩展双向互联、双扩展及后台恢复 |
 | `npm run test:e2e` | 构建后运行 Chrome 测试，覆盖多人同步、权限、掉线恢复、严格等待、队列、格式和异常输入 |
 | `npm run test:e2e -- -g 聊天` | 验证双端聊天、未读提示、禁言、屏蔽、同步跳转及重复片源弹幕隔离 |
 | `npm run test:e2e -- -g 格式` | 生成并验证 MP4、WebM、HLS、DASH 四种带音频的样片 |
@@ -96,6 +110,6 @@ npm run dev
 | [syncreel-web](syncreel-web/README.md) | React 网页、播放器适配器、浏览器测试 |
 | [syncreel-server](syncreel-server/src/) | Node.js 房间服务、成员权限和服务端时间轴 |
 | [syncreel-shared](syncreel-shared/src/) | 协议校验、时间轴计算与共享客户端 |
-| [syncreel-extension](syncreel-extension/README.md) | 浏览器扩展接入规划 |
+| [syncreel-extension](syncreel-extension/README.md) | 桌面扩展、独立面板、后台连接、播放器控制与互联测试 |
 | [deploy](deploy/README.md) | Docker Compose、Caddy、环境模板及部署说明 |
 | `releases/v<版本号>/` | 本地生成的部署包，不随 Git 仓库分发 |

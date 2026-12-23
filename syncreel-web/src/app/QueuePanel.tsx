@@ -4,7 +4,7 @@ import type { QueueAction, Welcome } from '@syncreel/shared/protocol'
 import { mediaUrl, type Snapshot } from '@syncreel/shared/timeline'
 import { Modal } from './Modal'
 
-type Props = { session: Session; welcome: Welcome; state: Snapshot; disabled: boolean }
+type Props = { session: Pick<Session, 'editQueue'>; welcome: Welcome; state: Snapshot; disabled: boolean }
 type Decision = { action: QueueAction; expected: Snapshot; title: string }
 
 export function QueuePanel({ session, welcome, state, disabled }: Props) {

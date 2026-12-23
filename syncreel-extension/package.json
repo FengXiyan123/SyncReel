@@ -1,0 +1,23 @@
+{
+  "name": "@syncreel/extension",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node build.mjs",
+    "lint": "eslint src tests",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@syncreel/shared": "0.7.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.0",
+    "@playwright/test": "1.66.0",
+    "@tailwindcss/vite": "4.3.5",
+    "@vitejs/plugin-react": "^6.0.2",
+    "vite": "^8.4.3"
+  }
+}

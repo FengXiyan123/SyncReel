@@ -24,6 +24,7 @@ type Member = {
   status: Status
   stallSince?: number
   capabilities: Hello['capabilities']
+  client: Hello['client']
   seen: Set<string>
   subscribed: boolean
   muted: boolean
@@ -110,7 +111,7 @@ export class Room {
       controls: this.controls(),
       hostOnly: this.hostOnly, strict: this.strict, waitExpired: this.waitExpired,
       members: Array.from(this.members.values(), m => ({
-        id: m.id, name: m.name, status: m.status, host: m === this.host, muted: m.muted,
+        id: m.id, name: m.name, status: m.status, host: m === this.host, muted: m.muted, client: m.client,
       })),
     }
   }
@@ -189,11 +190,12 @@ export class Room {
       member = {
         id: crypto.randomUUID(), name: hello.name ?? `观众 ${this.serial}`, resumeKey: secret(),
         expires: Infinity, seen: new Set(), capabilities: hello.capabilities, status: 'loading',
-        subscribed: false, muted: false, sent: [],
+        subscribed: false, muted: false, sent: [], client: hello.client,
       }
       this.members.set(member.id, member)
     }
     member.expires = this.emptyUntil = Infinity
+    member.client = hello.client
     member.duration = member.stallSince = undefined
     member.status = 'loading'
     this.host ??= member

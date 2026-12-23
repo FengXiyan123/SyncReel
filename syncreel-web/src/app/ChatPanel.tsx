@@ -47,7 +47,7 @@ function Settings({ preferences, change, welcome, entries }: SettingsProps) {
 
 const timestamp = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
-type Props = SettingsProps & { state: Snapshot; session: Session; offline: boolean }
+type Props = SettingsProps & { state: Snapshot; session: Pick<Session, 'control' | 'post'>; offline: boolean }
 
 export function ChatPanel({ session, state, welcome, entries, preferences, change, offline }: Props) {
   const [open, setOpen] = useState(true)

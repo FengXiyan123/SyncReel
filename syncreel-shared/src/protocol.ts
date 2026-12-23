@@ -90,7 +90,8 @@ const controls = z.strictObject({ seek: z.boolean(),
 export type Controls = z.infer<typeof controls>
 const roster = z.object({
   controls,
-  members: z.array(z.object({ id, name: nickname, host: z.boolean(), status, muted: z.boolean() })).max(info.capacity),
+  members: z.array(z.object({ id, name: nickname, host: z.boolean(), status, muted: z.boolean(),
+    client: hello.client.optional() })).max(info.capacity),
   hostOnly: z.boolean(), strict: z.boolean(), waitExpired: z.boolean(),
 })
 export type Roster = z.infer<typeof roster>

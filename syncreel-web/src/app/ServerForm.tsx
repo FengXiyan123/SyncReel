@@ -3,7 +3,8 @@ import { testServer } from '@syncreel/shared/client'
 import { endpoint } from '@syncreel/shared/protocol'
 import { defaults, listServers, type Server } from './servers'
 
-export function ServerForm({ current, select }: { current?: Server; select: (value: Server) => void }) {
+type Props = { current?: Server; select: (value: Server) => void; authorize?: (address: string) => Promise<void> }
+export function ServerForm({ current, select, authorize }: Props) {
   const [url, setUrl] = useState(current?.url ?? '')
   const [name, setName] = useState(current?.name ?? '')
   const [status, setStatus] = useState('')
@@ -23,6 +24,8 @@ export function ServerForm({ current, select }: { current?: Server; select: (val
     try {
       const address = endpoint(url.trim())
       if (!test) return select({ url: address, name: name.trim() || new URL(address).host })
+      if (authorize) await authorize(address)
+      if (controller.signal.aborted) return
       setStatus('正在测试…')
       await testServer(address, controller.signal)
       if (!controller.signal.aborted) setStatus('连接成功')

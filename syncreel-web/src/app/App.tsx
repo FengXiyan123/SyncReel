@@ -121,7 +121,7 @@ function Theater({ session, server }: { session: Session; server?: string }) {
   if (!state) return <p role="status" className="center">正在连接房间服务…</p>
   const connected = count > 1
   const canControl = !reconnecting && (session.host || !welcome?.roster.hostOnly)
-  return <main className="theater">
+  return <main className="theater" data-syncreel-player>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-xl font-semibold">{session.solo ? '单人播放' : '多人放映室'}</h1>
       <div className="flex flex-wrap items-center gap-4">

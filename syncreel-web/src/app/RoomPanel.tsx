@@ -10,7 +10,7 @@ const labels: Record<Status, string> = {
 }
 
 type Decision = { verb: string; detail: string; action: Management }
-type Props = { session: Session; welcome: Welcome; disabled: boolean }
+type Props = { session: Pick<Session, 'manage'>; welcome: Welcome; disabled: boolean }
 
 export function RoomPanel({ session, welcome, disabled }: Props) {
   const { host, memberId, roster } = welcome

@@ -6,6 +6,7 @@ COPY package*.json ./
 COPY syncreel-server/package.json syncreel-server/
 COPY syncreel-shared/package.json syncreel-shared/
 COPY syncreel-web/package.json syncreel-web/
+COPY syncreel-extension/package.json syncreel-extension/
 
 FROM manifests AS server
 RUN npm ci --workspace=syncreel-server --omit=dev --no-audit --no-fund
